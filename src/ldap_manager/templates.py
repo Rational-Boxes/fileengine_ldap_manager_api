@@ -69,10 +69,13 @@ DEFAULTS: dict[str, Template] = {
         subject="You've been invited to {{tenant}}",
         body=(
             "<p>Hi {{display_name}},</p>"
-            "<p>An account has been created for you on <strong>{{tenant}}</strong>"
-            " by {{inviter}}. Set your password to get started:</p>"
+            # Worded for both sends: the first invite and a re-sent one, whose
+            # account was created earlier. "An account has been created" was
+            # false for a resend.
+            "<p>{{inviter}} has invited you to <strong>{{tenant}}</strong>."
+            " Set your password to get started:</p>"
             "<p><a href=\"{{invite_link}}\">Set your password</a> (expires {{expires}}).</p>"
-            "<p>Roles granted: {{roles}}.</p>"
+            "<p>Your roles: {{roles}}.</p>"
         ),
     ),
     ACCESS_GRANTED: Template(

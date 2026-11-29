@@ -168,13 +168,55 @@ def _add_existing_to_tenant(svc: Services, ident: Identity, uid: str,
 
 @router.post("/{uid}/reinvite", status_code=204)
 def reinvite(uid: str, svc: Services = Depends(services), ident: Identity = Depends(require_tenant_admin)):
-    u = svc.ldap.get_user(uid)
-    if not u:
+    """Re-send the set-password invite to a PENDING member of this tenant.
+
+    The mail carries a working set-password token, and accepting it needs no
+    proof of any old password, so who may receive one is the whole security of
+    this route (PLAN_security_and_function_gaps.md S2):
+
+      * **only a member of the caller's tenant** — anyone else, and an address
+        with no account at all, get the same 404, so the route cannot be used to
+        learn whether an account exists or to target another tenant's people;
+      * **only an account with no password yet** — a member who has one gets a
+        409 telling the admin to have them use *Forgot password*. That flow mails
+        the account holder's own address on their own request, and never offers
+        an admin a password operation on an account that already has one;
+      * **rate-limited per (tenant, uid)**, so a pending person cannot be
+        mail-bombed.
+
+    Every outcome is audited, including the ones that send nothing. The audit is
+    best-effort: re-sending is a notification, not a directory change.
+    """
+    def audit(outcome: str, reason: str | None = None) -> None:
+        svc.audit.emit(category="user", action="invite_send", outcome=outcome,
+                       actor=ident.user, tenant=ident.tenant, target_uid=uid,
+                       target_type="principal",
+                       **({"detail": {"reason": reason}} if reason else {}))
+
+    try:
+        user, roles = _member_or_404(svc, ident, uid)
+    except HTTPException as e:
+        if e.status_code != 404:
+            raise
+        audit("denied", "not_member")
+        # ONE answer for "no such account" and "not yours" (_member_or_404's two
+        # messages differ, which would say which it was).
         raise HTTPException(status_code=404, detail="user not found")
-    # Best-effort: re-sending an invite is a notification, not a directory change.
-    svc.audit.emit(category="user", action="invite_send", outcome="ok", actor=ident.user,
-                   tenant=ident.tenant, target_uid=uid, target_type="principal")
-    _send_invite(svc, ident, uid, u.get("display_name", uid), [])
+    target = user["uid"]
+    if not svc.ldap.is_pending_invite(target):
+        audit("denied", "has_password")
+        raise HTTPException(status_code=409, detail={
+            "code": "has_password",
+            "message": "This person has already set a password, so no invite was sent. "
+                       "Ask them to use Forgot password on the sign-in page.",
+        })
+    s = svc.settings
+    if not svc.tokens.rate_ok(f"reinvite:{ident.tenant}:{target.lower()}",
+                              s.reinvite_rate_per_window, s.reinvite_rate_window_s):
+        audit("denied", "rate_limited")
+        raise HTTPException(status_code=429, detail="too many invites re-sent to this person; try later")
+    audit("ok")
+    _send_invite(svc, ident, target, user.get("display_name", target), roles)
 
 
 def _send_invite(svc: Services, ident: Identity, uid: str, display_name: str, roles: list[str]) -> None:

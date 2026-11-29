@@ -176,6 +176,8 @@ class Settings:
     reset_rate_per_email: int = 5      # per window, per email
     reset_rate_per_ip: int = 20        # per window, per source IP
     reset_rate_window_s: int = 3600
+    reinvite_rate_per_window: int = 3  # re-sent invites, per (tenant, uid)
+    reinvite_rate_window_s: int = 3600
 
     # --- password policy (§5.4) ---
     password_policy: PasswordPolicyConfig = field(default_factory=PasswordPolicyConfig)
@@ -259,6 +261,8 @@ def load_settings() -> "Settings":
         reset_rate_per_email=_int("RESET_RATE_PER_EMAIL", 5),
         reset_rate_per_ip=_int("RESET_RATE_PER_IP", 20),
         reset_rate_window_s=_int("RESET_RATE_WINDOW_S", 3600),
+        reinvite_rate_per_window=_int("REINVITE_RATE_PER_WINDOW", 3),
+        reinvite_rate_window_s=_int("REINVITE_RATE_WINDOW_S", 3600),
         password_policy=PasswordPolicyConfig(
             min_length=_int("PW_MIN_LENGTH", 12),
             max_length=_int("PW_MAX_LENGTH", 128),

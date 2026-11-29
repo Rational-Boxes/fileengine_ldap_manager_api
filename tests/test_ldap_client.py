@@ -136,3 +136,46 @@ def test_roster_leaves_out_service_accounts_but_keeps_orphaned_users():
     roster = {u["uid"]: u for u in c.list_tenant_users("loqsmyth")}
     assert set(roster) == {"james", "gone@x"}
     assert roster["gone@x"]["orphaned"] and not roster["james"]["orphaned"]
+
+
+def _search_recorder(entries):
+    from contextlib import contextmanager
+
+    class _Conn:
+        def __init__(self):
+            self.calls = []
+            self.entries = []
+
+        def search(self, base, filt, **kw):
+            self.calls.append((base, filt, kw))
+            self.entries = list(entries)
+            return bool(entries)
+
+    conn = _Conn()
+    c = _client()
+    c._session = contextmanager(lambda write: (yield conn))
+    return c, conn
+
+
+def test_pending_invite_asks_the_directory_for_an_entry_with_no_password():
+    # The pending-invite state IS "no userPassword". The question is put as a
+    # NEGATED presence filter so that it fails CLOSED: if the bind cannot see
+    # userPassword, (!(userPassword=*)) is Undefined, nothing matches, and the
+    # account reads as "has a password" (no link sent) — never the other way.
+    c, conn = _search_recorder([object()])
+    assert c.is_pending_invite("ann@x") is True
+    base, filt, kw = conn.calls[0]
+    assert base == "ou=people,dc=x,dc=y"
+    assert "(!(userPassword=*))" in filt and "(uid=ann@x)" in filt and "(mail=ann@x)" in filt
+    assert "userPassword" not in (kw.get("attributes") or [])   # never read the hash
+
+
+def test_an_account_with_a_password_is_not_pending():
+    c, _ = _search_recorder([])
+    assert c.is_pending_invite("ann@x") is False
+
+
+def test_pending_invite_escapes_the_uid():
+    c, conn = _search_recorder([])
+    c.is_pending_invite("a*)(uid=*")
+    assert "a\\2a\\29\\28uid=\\2a" in conn.calls[0][1]
