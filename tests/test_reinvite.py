@@ -166,3 +166,18 @@ def test_the_reinvite_mail_does_not_claim_an_account_was_just_created(env):
     assert "—" not in body                       # roles are the member's real ones
     assert "editors" in body and "viewers" in body
     assert "https://login.example/invite?token=tok-123" in body
+
+
+@pytest.mark.parametrize("method,path,body", [
+    ("get", "/v1/admin/users/{uid}/profile", None),
+    ("put", "/v1/admin/users/{uid}/roles", {"roles": ["editors"]}),
+])
+def test_every_member_route_answers_a_non_member_like_a_missing_account(env, method, path, body):
+    """Not only reinvite: any member route that told "no such account" from
+    "not yours" let a tenant admin test whether an address exists anywhere."""
+    c, _ = env
+    kw = {"json": body} if body is not None else {}
+    r_out = getattr(c, method)(path.format(uid=OUTSIDER), **kw)
+    r_gone = getattr(c, method)(path.format(uid="nobody@acme.test"), **kw)
+    assert r_out.status_code == r_gone.status_code == 404
+    assert r_out.json() == r_gone.json()

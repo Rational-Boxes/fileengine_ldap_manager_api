@@ -250,12 +250,12 @@ def _member_or_404(svc: Services, ident: Identity, uid: str) -> tuple[dict, list
     profile is only this tenant's to see for its own members, and saying "exists,
     but not yours" would leak the directory §6 keeps closed.
     """
+    # ONE answer for "no such account" and "not a member here": two messages
+    # let a tenant admin test whether any address has an account anywhere.
     user = svc.ldap.get_user(uid)
-    if not user:
+    roles = svc.ldap.user_roles(ident.tenant, user["uid"]) if user else []
+    if not user or not roles:
         raise HTTPException(status_code=404, detail="user not found")
-    roles = svc.ldap.user_roles(ident.tenant, user["uid"])
-    if not roles:
-        raise HTTPException(status_code=404, detail="user is not a member of this tenant")
     return user, roles
 
 

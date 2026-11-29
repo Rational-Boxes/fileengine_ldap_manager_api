@@ -520,14 +520,16 @@ Plus the help lines that change with S5, S7, F1, F3, F4, F5, F10, F13 and F14.
 
 ---
 
-## Decisions needed from you
+## Decisions (2026-11-29)
 
-1. **S5:** honest now and real enforcement later (recommended), or enforcement
-   in this round?
-2. **F3:** remove Trigger sync (recommended), or implement it?
-3. **F8:** "Locked" as the single word for a locked link?
-4. **S1 step 6:** may I run the two read-only checks (LDAP search and the
-   READ ONLY SQL) against production now? This is the one step that should not
-   wait for review: it tells us whether this was ever used.
-5. **S6:** tell tenants whose rules were silently dead before the fix starts
-   raising incidents, or just ship?
+1. **S5:** enforce in this round (suspend endpoint + per-user session revocation).
+2. **F3:** remove Trigger sync.
+3. **F8:** "Locked" is the single word.
+4. **S1 step 6:** production checked read-only on 2026-11-29: **clean**. No
+   reserved-name groups under `ou=tenants`; `user_roles` empty in all five
+   tenants; every role creation/assignment in the retained audit log (since
+   2026-09-13) uses ordinary names.
+5. **S6:** just ship.
+
+Release: phase 1 = S1, S2, S3, S4, S6, S7, S8, S9, S10, S11, S12, F6;
+phase 2 = S5 enforcement. Merge and deploy each once unit and E2E tests pass.
