@@ -533,3 +533,80 @@ Plus the help lines that change with S5, S7, F1, F3, F4, F5, F10, F13 and F14.
 
 Release: phase 1 = S1, S2, S3, S4, S6, S7, S8, S9, S10, S11, S12, F6;
 phase 2 = S5 enforcement. Merge and deploy each once unit and E2E tests pass.
+
+---
+
+## Phase 2 — S5 auto_disable enforcement: the contract
+
+Decided 2026-11-29: enforce (not merely make honest). One contract, four
+implementers; every name below is binding.
+
+### 1. Suspend — ldap_manager
+
+`POST /internal/users/suspend`, header `X-Internal-Auth` = setting
+`SUSPEND_INTERNAL_SECRET` (env), falling back to `mfa_internal_secret` (the
+pattern `tenant_onboarding.require_internal` uses). 404 when neither is set.
+
+Body: `{"uid": str, "tenant": str, "reason": str, "incident_id": str|null}`.
+`uid` may be the uid or the mail (resolved like every other lookup).
+
+- **Not a member** of `tenant` (no role there, or no such account) →
+  `200 {"suspended": false, "reason": "not_a_member"}`. Idempotent.
+- **Refused** → `409 {"detail": {"code": ...}}` with code `service_principal`
+  (an account under the service OU, a `svc-*` uid, a configured service
+  principal, or a holder of `file_services`) or `last_administrator`.
+- **Otherwise** → `200 {"suspended": true, "uid", "tenant", "removed_roles": [...]}`
+  after, in this order:
+  1. audit write-ahead (`category="user"`, `action="user_suspend"`, actor
+     `"system:audit-rules"`, detail `{reason, incident_id, roles}`), fail-closed
+     (503 if the audit emit fails, like every other privilege change);
+  2. remove every role the user holds in `tenant` (the `remove_user` core);
+  3. purge the tenant's WebDAV/MCP/API credentials (`_purge_tenant_credentials`);
+  4. revoke the user's OAuth grants / refresh tokens for `tenant`;
+  5. delete `webdav:session:{tenant}:{uid}` (every spelling) and any WebDAV
+     role-cache entry for the user in that tenant;
+  6. write the **revocation epoch** (below) for the uid AND the mail.
+
+### 2. The revocation epoch — every door
+
+Redis (the shared broker), key **`auth:revoked_user:{tenant}:{subject}`**:
+`tenant` and `subject` lower-cased and trimmed; value = integer Unix seconds
+when the suspension happened; TTL = `AUTH_USER_REVOCATION_TTL_SECONDS`
+(default 2592000, 30 days — longer than any session or refresh lifetime).
+
+A bridge JWT presented for a request **acting in tenant T** is refused (401,
+`session revoked`) when `auth:revoked_user:{T}:{sub}` exists and the token's
+`iat` <= that value. A token with no `iat` is refused whenever the key exists.
+Redis unreachable → the same policy as the jti denylist (fail closed unless
+`AUTH_REVOCATION_FAIL_OPEN=true`); cached like the jti check
+(`AUTH_REVOCATION_CACHE_TTL_SECONDS`, default 5).
+
+Implemented in http_bridge (`token_denylist.h` alongside the jti check, for
+every bearer path incl. refresh), and in the Python `token_revocation.py`
+(`RevocationChecker.permits_user(tenant, subject, iat) -> bool`, copied
+byte-identical to every service that has the module; csai's variant gets the
+same function), called wherever `permits(jti)` is called today.
+
+### 3. The enforcer — audit_service
+
+`LdapManagerEnforcer(url, secret, timeout=5)` in `audit_service/enforcer.py`,
+wired in `engine.main()` when `AUDIT_ENFORCER_URL` and `AUDIT_ENFORCER_SECRET`
+are set. The incident's `action_taken` is one of `disabled`,
+`disable_refused` (409), `disable_failed` (any other error or timeout),
+`disable_unavailable` (no enforcer configured), `would_disable` (dry_run).
+The subject is the incident's **group key** (the actor), never the actor of
+the last event.
+
+Rule validation: `response="auto_disable"` requires `group_by="actor"`,
+`scope="tenant"`, and is refused for `category="auth"` with
+`outcome="denied"` (the actor there is the victim of a guessing attack). A
+stored rule that breaks this is skipped and logged, never enforced.
+`GET /v1/security/rules` returns `capabilities: {"auto_disable": bool}`.
+
+### 4. Frontend
+
+The rules form offers **auto_disable** only when `capabilities.auto_disable`
+is true, and explains the constraints. Incidents show the outcome in words.
+The help (`admin-security.md`) says what it does and how to undo it:
+re-invite the person, then re-grant their roles. `removed_roles` is recorded
+in the incident.
