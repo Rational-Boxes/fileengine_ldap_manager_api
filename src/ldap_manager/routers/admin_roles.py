@@ -21,7 +21,9 @@ guards.
 """
 from __future__ import annotations
 
+import logging
 import re
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException
 
@@ -30,6 +32,7 @@ from ..deps import Services, require_tenant_admin, services
 from ..identity import Identity
 from ..schemas import MemberAdd, RoleCreate, RoleOut
 
+log = logging.getLogger("ldap_manager.roles")
 router = APIRouter(prefix="/v1/admin/roles")
 ADMINS = "administrators"
 
@@ -182,6 +185,27 @@ def remove_member(role: str, uid: str, svc: Services = Depends(services), ident:
     svc.ldap.remove_member(ident.tenant, role, uid)
 
 
+def app_link_for(settings, tenant: str) -> str:
+    """The address an existing user is sent to when granted access to ``tenant``.
+
+    ``APP_LINK_TEMPLATE`` (``{tenant}`` substituted) when set; otherwise the
+    origin of ``INVITE_LINK_BASE`` — scheme and host only. The invite base itself
+    is a tokenless ``/invite`` page, which is where this used to point and which
+    only says "This link is missing its token" (PLAN F6).
+    """
+    tmpl = (getattr(settings, "app_link_template", "") or "").strip()
+    if tmpl:
+        try:
+            return tmpl.format(tenant=tenant)
+        except (KeyError, IndexError, ValueError):
+            log.warning("APP_LINK_TEMPLATE %r is not a valid template; using the "
+                        "sign-in origin instead", tmpl)
+    parts = urlsplit(settings.invite_link_base or "")
+    if parts.scheme and parts.netloc:
+        return f"{parts.scheme}://{parts.netloc}/"
+    return ""
+
+
 def _notify_access_granted(svc: Services, ident: Identity, uid: str, role: str) -> None:
     """Send the tenant's access_granted template to an existing user (best effort)."""
     if not (svc.mailer.enabled):
@@ -196,7 +220,7 @@ def _notify_access_granted(svc: Services, ident: Identity, uid: str, role: str) 
         "display_name": user.get("display_name", uid),
         "email": uid,
         "tenant": ident.tenant,
-        "app_link": svc.settings.invite_link_base or "",
+        "app_link": app_link_for(svc.settings, ident.tenant),
         "inviter": ident.user,
         "roles": role,
     }

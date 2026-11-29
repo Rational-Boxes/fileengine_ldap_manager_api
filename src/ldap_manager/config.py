@@ -170,6 +170,10 @@ class Settings:
     smtp_password: str = ""
     smtp_from: str = ""
     invite_link_base: str = ""    # frontend URL that carries the token
+    # Where an existing user lands from the "access granted" mail: the tenant's
+    # own sign-in address, e.g. "https://{tenant}.example.com/". Empty = the
+    # scheme+host of invite_link_base (never its tokenless /invite path).
+    app_link_template: str = ""
     invite_ttl_hours: int = 72
     reset_link_base: str = ""
     reset_ttl_hours: int = 2
@@ -255,6 +259,7 @@ def load_settings() -> "Settings":
         smtp_password=_env("SMTP_PASSWORD", ""),
         smtp_from=_env("SMTP_FROM", ""),
         invite_link_base=_env("INVITE_LINK_BASE", ""),
+        app_link_template=_env("APP_LINK_TEMPLATE", ""),
         invite_ttl_hours=_int("INVITE_TTL_HOURS", 72),
         reset_link_base=_env("RESET_LINK_BASE", ""),
         reset_ttl_hours=_int("RESET_TTL_HOURS", 2),
