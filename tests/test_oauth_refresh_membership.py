@@ -61,7 +61,7 @@ def _env():
     svc.oauth_clients = _Clients(OAuthClient(
         client_id="bcf-1", tenant="acme", name="BCF", has_secret=True,
         redirect_uris=["https://bcf.example/cb"], grant_types=["authorization_code", "refresh_token"],
-        response_types=["code"], scopes=["openid", "offline_access", "bcf"],
+        response_types=["code"], scopes=["openid", "offline_access", "bcf", "roles"],
         token_endpoint_auth_method="client_secret_basic", trusted=True))
     svc.oauth_codes = _Codes()
     svc.ldap = FakeLdap()
@@ -129,3 +129,57 @@ def test_an_unreachable_directory_fails_closed_and_keeps_the_token():
     assert rt in svc.oauth_codes.refresh          # retry works once LDAP is back
     svc.ldap.down = False
     assert _refresh(c, rt).status_code == 200
+
+
+# --------------------- the refreshed token's roles --------------------------
+# The grant mints with the subject's CURRENT roles in the token's tenant, never
+# the ones stored at authorisation — or a demoted administrator would stay one
+# until the refresh chain ran out.
+
+import jwt as _jwt
+
+
+def _rt_roles(svc, roles):
+    return svc.oauth_codes.issue_refresh(
+        {"client_id": "bcf-1", "user": "ann@acme.test", "tenant": "acme",
+         "scope": "openid offline_access bcf roles", "roles": roles}, 60)
+
+
+def _minted_roles(svc, r):
+    assert r.status_code == 200, r.text
+    body = r.json()
+    access = _jwt.decode(body["access_token"], options={"verify_signature": False})
+    stored = svc.oauth_codes.refresh[body["refresh_token"]]["roles"]
+    return sorted(access["roles"]), sorted(stored)
+
+
+def test_a_dropped_administrator_refreshes_without_administrators():
+    c, svc = _env()
+    svc.ldap.roles["acme"]["administrators"] = []          # dropped since sign-in
+    rt = _rt_roles(svc, ["administrators", "editors"])
+    access, stored = _minted_roles(svc, _refresh(c, rt))
+    assert access == ["editors"] and stored == ["editors"]
+
+
+def test_a_newly_granted_role_appears_on_refresh():
+    c, svc = _env()
+    svc.ldap.roles["acme"]["reviewers"] = ["ann"]
+    access, stored = _minted_roles(svc, _refresh(c, _rt_roles(svc, ["editors"])))
+    assert access == ["editors", "reviewers"] and stored == ["editors", "reviewers"]
+
+
+def test_reserved_names_never_appear_even_if_the_directory_or_token_has_them():
+    c, svc = _env()
+    for forged in ("system_admin", "Tenant_Admin", "erasure_admin", "accountability_reader"):
+        svc.ldap.roles["acme"][forged] = ["ann"]
+    rt = _rt_roles(svc, ["editors", "system_admin", "tenant_admin"])
+    access, stored = _minted_roles(svc, _refresh(c, rt))
+    assert access == ["editors"] and stored == ["editors"]
+
+
+def test_a_member_holding_only_reserved_names_is_not_a_member():
+    # Reserved names confer nothing, so they do not make a member either.
+    c, svc = _env()
+    svc.ldap.roles["acme"]["editors"] = []
+    svc.ldap.roles["acme"]["system_admin"] = ["ann"]
+    assert _refresh(c, _rt_roles(svc, ["system_admin"])).status_code == 400

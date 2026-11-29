@@ -42,6 +42,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 
 from .. import oauth_store, oauth_tokens
 from ..deps import Services, require_identity, services
+from ..tenant_access import strip_reserved_roles
 from ..tenant_state import PostgresTenantState, TenantStateGate
 
 log = logging.getLogger("ldap_manager.oauth")
@@ -366,8 +367,9 @@ def _token_response(svc: Services, *, subject, tenant, client_id, scope, roles,
     return body
 
 
-def _require_still_member(svc: Services, refresh_token: str, payload: dict) -> None:
-    """Refuse a refresh whose subject no longer holds a role in its tenant.
+def _require_still_member(svc: Services, refresh_token: str, payload: dict) -> list[str]:
+    """The subject's CURRENT roles in the token's tenant, reserved names
+    stripped — or refuse a refresh whose subject no longer holds any.
 
     The grant re-mints from the roles stored in the token, so without this a
     member removed by ANY path (the admin UI, a suspension, a direct LDAP edit)
@@ -380,6 +382,9 @@ def _require_still_member(svc: Services, refresh_token: str, payload: dict) -> N
     try:
         user = svc.ldap.get_user(subject) if subject else None
         roles = svc.ldap.user_roles(tenant, user["uid"]) if (user and tenant) else []
+        # Reserved names confer nothing (S1), so they neither appear in the
+        # minted token nor count as membership.
+        roles = sorted(strip_reserved_roles(roles))
     except Exception as e:  # noqa: BLE001
         log.warning("refresh for %s in %s refused: membership check failed: %s",
                     subject, tenant, e)
@@ -391,6 +396,7 @@ def _require_still_member(svc: Services, refresh_token: str, payload: dict) -> N
         raise HTTPException(status_code=400, detail={
             "error": "invalid_grant",
             "error_description": "the user is no longer a member of this tenant"})
+    return roles
 
 
 @router.post("/oauth/token")
@@ -439,18 +445,24 @@ def token(
         peeked = svc.oauth_codes.peek_refresh(refresh_token)
         if peeked is not None and peeked.get("client_id") == client.client_id:
             _require_live_tenant(svc, peeked.get("tenant", ""))
-            _require_still_member(svc, refresh_token, peeked)
+            current_roles = _require_still_member(svc, refresh_token, peeked)
+        else:
+            current_roles = None
         payload = svc.oauth_codes.consume_refresh(refresh_token)
         if payload is None or payload.get("client_id") != client.client_id:
             raise HTTPException(status_code=400, detail={"error": "invalid_grant"})
+        if current_roles is None:   # not seen by the peek: ask now, never trust the payload
+            current_roles = _require_still_member(svc, refresh_token, payload)
         gscope = payload.get("scope", "")
         # Downscope only (a refresh may narrow, never widen).
         if scope:
             narrowed = [s for s in scope.split() if s in gscope.split()]
             gscope = " ".join(narrowed) if narrowed else gscope
+        # CURRENT roles from the directory, never the ones stored at
+        # authorisation: a demoted administrator must not stay one.
         return JSONResponse(_token_response(
             svc, subject=payload["user"], tenant=payload["tenant"], client_id=client.client_id,
-            scope=gscope, roles=payload.get("roles", []), issue_id=True, issue_refresh=True,
+            scope=gscope, roles=current_roles, issue_id=True, issue_refresh=True,
             email=payload.get("email", ""), name=payload.get("name", "")))
 
     if grant_type == "client_credentials":
