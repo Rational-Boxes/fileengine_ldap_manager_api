@@ -19,6 +19,8 @@ mounted at the app root and the proxy adds the prefix.
 """
 from __future__ import annotations
 
+import threading
+
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
@@ -30,7 +32,7 @@ from .email import Mailer
 from .homedir import HomeProvisioner
 from .ldap_client import LdapClient, LdapError, MasterUnavailable
 from .password_policy import PasswordPolicy
-from .templates import TemplateStore
+from .templates import TemplateStore, check_stored_templates
 from .tokens import TokenStore
 from .twofa import TwoFactorStore, TwoFactorPolicyStore
 from .service_cred import ServiceCredentialStore
@@ -104,6 +106,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     from . import metrics as _fe_metrics
     _fe_metrics.install(app, "ldap_manager", [], {"version": "0.1.0"})
     app.state.services = build_services(settings)
+    # Log any stored email template that today's rules refuse (S2: a token link
+    # outside a plain href). Off the startup path: it opens a DB connection, and
+    # an unreachable database must not delay or stop the service.
+    threading.Thread(target=check_stored_templates, args=(app.state.services.templates,),
+                     name="template-check", daemon=True).start()
 
     _LDAP_HTTP = {"entryAlreadyExists": 409, "noSuchObject": 404,
                   "insufficientAccessRights": 403, "constraintViolation": 422,
