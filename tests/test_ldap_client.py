@@ -179,3 +179,29 @@ def test_pending_invite_escapes_the_uid():
     c, conn = _search_recorder([])
     c.is_pending_invite("a*)(uid=*")
     assert "a\\2a\\29\\28uid=\\2a" in conn.calls[0][1]
+
+
+def test_service_account_lookup_searches_the_service_base_by_uid_or_mail():
+    # Workers live in ou=services, outside the user base get_user searches, so the
+    # suspension endpoint asks this separately to refuse them (Phase 2 §1).
+    c, conn = _search_recorder([object()])
+    c.s.ldap_domain = "dc=x,dc=y"
+    assert c.is_service_account("svc-csai") is True
+    base, filt, kw = conn.calls[0]
+    assert base == "ou=services,dc=x,dc=y"
+    assert "(uid=svc-csai)" in filt and "(mail=svc-csai)" in filt
+
+
+def test_service_account_lookup_honours_an_overridden_base_and_escapes():
+    c, conn = _search_recorder([])
+    c.s.ldap_service_base = "ou=workers,dc=x,dc=y"
+    assert c.is_service_account("a*)(uid=*") is False
+    base, filt, _ = conn.calls[0]
+    assert base == "ou=workers,dc=x,dc=y"
+    assert "a\\2a\\29\\28uid=\\2a" in filt
+
+
+def test_service_account_lookup_of_a_blank_name_asks_nothing():
+    c, conn = _search_recorder([])
+    assert c.is_service_account("  ") is False
+    assert conn.calls == []

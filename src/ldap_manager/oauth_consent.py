@@ -110,3 +110,19 @@ class OAuthConsentStore:
             deleted = cur.rowcount > 0
             conn.commit()
         return deleted
+
+    def revoke_all_for_user(self, tenant: str, user_ids) -> int:
+        """Forget every client consent ``user_ids`` (uid and/or mail, any case)
+        gave in ``tenant`` — suspension (PLAN_security_and_function_gaps.md Phase
+        2 §1 step 4), so a reinstated user is asked again. Returns rows deleted."""
+        who = sorted({str(u).strip().lower() for u in (user_ids or []) if str(u or "").strip()})
+        t = str(tenant or "").strip().lower()
+        if not t or not who:
+            return 0
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute("DELETE FROM oauth_consent "
+                        "WHERE lower(tenant)=%s AND lower(user_id) = ANY(%s)",
+                        (t, who))
+            deleted = cur.rowcount
+            conn.commit()
+        return int(deleted or 0)

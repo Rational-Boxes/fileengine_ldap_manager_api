@@ -94,6 +94,12 @@ class Settings:
     ldap_user_base: str = "ou=users,dc=rationalboxes,dc=com"      # override location
     ldap_tenant_base: str = "ou=tenants,dc=rationalboxes,dc=com"  # override location
     ldap_avatar_attr: str = "labeledURI"                    # self-service avatar link (§5.3)
+    # Where the background workers' accounts (svc-*) live. Empty = ou=services
+    # under the domain, which is where Ansible's service_accounts play puts them.
+    ldap_service_base: str = ""
+    # Infrastructure identities (comma-separated uid/mail) that are never a
+    # member to suspend — the same FILEENGINE_SERVICE_PRINCIPALS the doors read.
+    service_principals: str = ""
 
     # --- service integrations ---
     bridge_url: str = ""          # http_bridge, for token introspection (§2)
@@ -106,6 +112,19 @@ class Settings:
     # shared security-event sink. Connection comes from the publisher's own
     # FILEENGINE_REDIS_*/AUDIT_STREAM env (the shared broker), not redis_url. ---
     audit_enabled: bool = False
+
+    # --- the shared broker (FILEENGINE_REDIS_*), where the doors read the user
+    # revocation epoch and the WebDAV session / role-cache keys. NOT redis_url:
+    # that is this service's own token store and a different DB in dev. An empty
+    # host falls back to redis_url (single-Redis deployments). ---
+    broker_redis_host: str = ""
+    broker_redis_port: int = 6379
+    broker_redis_password: str = ""
+    broker_redis_db: int = 0
+
+    # --- auto_disable suspension (PLAN_security_and_function_gaps.md Phase 2) ---
+    suspend_internal_secret: str = ""         # guards /internal/users/suspend (falls back to mfa_internal_secret)
+    auth_user_revocation_ttl_s: int = 2592000 # life of auth:revoked_user:* (30 days > any session/refresh)
 
     # --- two-factor auth (PROPOSAL §4) ---
     mfa_enabled: bool = False
@@ -193,6 +212,11 @@ class Settings:
     monitoring_port: int = 8094
 
     @property
+    def service_base(self) -> str:
+        """The subtree holding the workers' service accounts."""
+        return self.ldap_service_base.strip() or f"ou=services,{self.ldap_domain}"
+
+    @property
     def ldap_replicated(self) -> bool:
         """True when a read replica is configured (master→replica); else single-server."""
         return bool(self.ldap_endpoint_replica.strip())
@@ -210,12 +234,20 @@ def load_settings() -> "Settings":
         ldap_user_base=_env("FILEENGINE_LDAP_USER_BASE", "ou=users,dc=rationalboxes,dc=com"),
         ldap_tenant_base=_env("FILEENGINE_LDAP_TENANT_BASE", "ou=tenants,dc=rationalboxes,dc=com"),
         ldap_avatar_attr=_env("LDAP_AVATAR_ATTR", "labeledURI"),
+        ldap_service_base=_env("FILEENGINE_LDAP_SERVICE_BASE", ""),
+        service_principals=_env("FILEENGINE_SERVICE_PRINCIPALS", ""),
         bridge_url=_env("BRIDGE_URL", ""),
         jwt_secret=_env("FILEENGINE_JWT_SECRET", ""),
         bridge_introspect_ttl=_int("BRIDGE_INTROSPECT_TTL", 60),
         redis_url=_env("REDIS_URL", ""),
         database_url=_env("DATABASE_URL", ""),
         audit_enabled=_env("FILEENGINE_AUDIT_ENABLED", "").strip().lower() in ("1", "true", "yes", "on"),
+        broker_redis_host=_env("FILEENGINE_REDIS_HOST", ""),
+        broker_redis_port=_int("FILEENGINE_REDIS_PORT", 6379),
+        broker_redis_password=_env("FILEENGINE_REDIS_PASSWORD", ""),
+        broker_redis_db=_int("FILEENGINE_REDIS_DB", 0),
+        suspend_internal_secret=_env("SUSPEND_INTERNAL_SECRET", ""),
+        auth_user_revocation_ttl_s=_int("AUTH_USER_REVOCATION_TTL_SECONDS", 2592000),
         mfa_enabled=_bool("MFA_ENABLED", False),
         totp_secret_key=_env("TOTP_SECRET_KEY", ""),
         mfa_allowed_methods=_env("MFA_ALLOWED_METHODS", "totp,email"),

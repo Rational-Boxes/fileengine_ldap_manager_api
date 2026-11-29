@@ -209,6 +209,20 @@ class LdapClient:
                 return None
             return self._to_user(c.entries[0])
 
+    def is_service_account(self, uid: str) -> bool:
+        """True when ``uid`` names an entry (by uid or mail) under the service
+        base — the background workers' accounts, which live outside the user base
+        and so are invisible to :meth:`get_user`. Any object class: what makes it
+        a service account is where it lives."""
+        name = (uid or "").strip()
+        if not name:
+            return False
+        q = escape_filter_chars(name)
+        with self._session(False) as c:
+            c.search(self.s.service_base, f"(|(uid={q})(mail={q}))",
+                     search_scope=SUBTREE, attributes=["uid"])
+            return bool(c.entries)
+
     def is_pending_invite(self, uid: str) -> bool:
         """True when the account has NO password yet — the pending-invite state.
 

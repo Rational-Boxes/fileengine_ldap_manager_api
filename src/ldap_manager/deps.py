@@ -40,6 +40,7 @@ from .oauth_store import OAuthClientStore
 from .oauth_codes import OAuthCodeStore
 from .oauth_keys import OAuthKeys
 from .oauth_consent import OAuthConsentStore
+from .user_revocation import UserRevocationStore
 
 
 @dataclass
@@ -62,6 +63,8 @@ class Services:
     oauth_codes: OAuthCodeStore
     oauth_keys: OAuthKeys
     oauth_consent: OAuthConsentStore
+    # auto_disable suspension: the revocation epoch + WebDAV keys on the shared broker
+    revocation: UserRevocationStore
 
 
 def services(request: Request) -> Services:
