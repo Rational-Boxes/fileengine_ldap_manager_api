@@ -287,8 +287,14 @@ def _guard_admin_removal(svc: Services, ident: Identity, uid: str) -> None:
     lose ``administrators``: no self-removal (lockout), no last administrator."""
     if uid == ident.user:
         raise HTTPException(status_code=400, detail="you cannot remove yourself from administrators")
-    if len(svc.ldap.list_members(ident.tenant, ADMINS)) <= 1:
+    if is_last_administrator(svc, ident.tenant):
         raise HTTPException(status_code=400, detail="cannot remove the last administrator")
+
+
+def is_last_administrator(svc: Services, tenant: str) -> bool:
+    """Whether ``tenant`` has at most one administrator left — removing them
+    would leave nobody able to administer it."""
+    return len(svc.ldap.list_members(tenant, ADMINS)) <= 1
 
 
 @router.put("/{uid}/roles", response_model=AdminUserDetail)
@@ -365,14 +371,29 @@ def remove_user(uid: str, svc: Services = Depends(services),
         raise HTTPException(status_code=404, detail="user is not a member of this tenant")
     if ADMINS in roles:
         _guard_admin_removal(svc, ident, target)
-    if not svc.audit.emit(category="user", action="user_remove_tenant", outcome="ok",
-                          actor=ident.user, tenant=ident.tenant, target_uid=target,
-                          target_type="principal", detail={"roles": roles}):
-        raise HTTPException(status_code=503, detail="audit log unavailable")
-    for role in roles:
-        svc.ldap.remove_member(ident.tenant, role, target)
-    purged = _purge_tenant_credentials(svc, ident.tenant, target)
+    purged = remove_from_tenant(svc, tenant=ident.tenant, target=target, roles=roles,
+                                actor=ident.user, action="user_remove_tenant",
+                                detail={"roles": roles})
     return UserRemoveOut(uid=target, roles_removed=roles, credentials_purged=purged)
+
+
+def remove_from_tenant(svc: Services, *, tenant: str, target: str, roles: list[str],
+                       actor: str, action: str, detail: dict,
+                       audit_failure_detail="audit log unavailable") -> int:
+    """The removal core shared by ``remove_user`` and the auto_disable suspension
+    (routers/user_suspend.py): a fail-closed audit write-ahead, then drop every
+    role in ``roles`` in ``tenant``, then purge the tenant's door credentials.
+
+    Callers apply their own guards (self-removal, last administrator) first.
+    Raises 503 with ``audit_failure_detail`` — before anything changes — when the
+    audit entry cannot be captured. Returns how many credentials were purged."""
+    if not svc.audit.emit(category="user", action=action, outcome="ok",
+                          actor=actor, tenant=tenant, target_uid=target,
+                          target_type="principal", detail=detail):
+        raise HTTPException(status_code=503, detail=audit_failure_detail)
+    for role in roles:
+        svc.ldap.remove_member(tenant, role, target)
+    return _purge_tenant_credentials(svc, tenant, target)
 
 
 def _purge_tenant_credentials(svc: Services, tenant: str, uid: str) -> int:
