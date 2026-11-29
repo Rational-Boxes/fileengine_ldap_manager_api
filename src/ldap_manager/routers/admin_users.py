@@ -373,16 +373,25 @@ def remove_user(uid: str, svc: Services = Depends(services),
         _guard_admin_removal(svc, ident, target)
     purged = remove_from_tenant(svc, tenant=ident.tenant, target=target, roles=roles,
                                 actor=ident.user, action="user_remove_tenant",
-                                detail={"roles": roles})
+                                detail={"roles": roles}, mail=user.get("email") or "")
     return UserRemoveOut(uid=target, roles_removed=roles, credentials_purged=purged)
 
 
 def remove_from_tenant(svc: Services, *, tenant: str, target: str, roles: list[str],
-                       actor: str, action: str, detail: dict,
+                       actor: str, action: str, detail: dict, mail: str = "",
+                       revoke_oauth: bool = True,
                        audit_failure_detail="audit log unavailable") -> int:
     """The removal core shared by ``remove_user`` and the auto_disable suspension
     (routers/user_suspend.py): a fail-closed audit write-ahead, then drop every
-    role in ``roles`` in ``tenant``, then purge the tenant's door credentials.
+    role in ``roles`` in ``tenant``, purge the tenant's door credentials, and
+    (``revoke_oauth``) revoke the user's OAuth grants and consents there.
+
+    The OAuth step matters because a refresh token re-mints from the roles it
+    stored: left alone, a removed member's OAuth client kept working for the
+    refresh lifetime. Here it is best-effort, like the credential purge — the
+    refresh grant also re-checks membership, so a leftover token is refused
+    anyway. The suspension passes ``revoke_oauth=False`` and runs
+    :func:`revoke_tenant_oauth` itself, because it must report that step.
 
     Callers apply their own guards (self-removal, last administrator) first.
     Raises 503 with ``audit_failure_detail`` — before anything changes — when the
@@ -393,7 +402,23 @@ def remove_from_tenant(svc: Services, *, tenant: str, target: str, roles: list[s
         raise HTTPException(status_code=503, detail=audit_failure_detail)
     for role in roles:
         svc.ldap.remove_member(tenant, role, target)
-    return _purge_tenant_credentials(svc, tenant, target)
+    purged = _purge_tenant_credentials(svc, tenant, target)
+    if revoke_oauth:
+        try:
+            revoke_tenant_oauth(svc, tenant, [target, mail])
+        except Exception as e:  # noqa: BLE001
+            log.warning("could not revoke %s's OAuth grants in %s: %s", target, tenant, e)
+    return purged
+
+
+def revoke_tenant_oauth(svc: Services, tenant: str, subjects) -> None:
+    """Revoke the user's OAuth refresh tokens and codes (Redis) and remembered
+    consents (Postgres, when configured) in ``tenant``, for every spelling in
+    ``subjects`` (uid, mail). Raises on a store failure."""
+    who = sorted({s for s in subjects if s})
+    svc.oauth_codes.revoke_for_user(tenant, who)
+    if svc.oauth_consent.enabled():
+        svc.oauth_consent.revoke_all_for_user(tenant, who)
 
 
 def _purge_tenant_credentials(svc: Services, tenant: str, uid: str) -> int:

@@ -33,6 +33,7 @@ Flow notes:
 """
 from __future__ import annotations
 
+import logging
 import time
 from urllib.parse import urlencode
 
@@ -42,6 +43,8 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from .. import oauth_store, oauth_tokens
 from ..deps import Services, require_identity, services
 from ..tenant_state import PostgresTenantState, TenantStateGate
+
+log = logging.getLogger("ldap_manager.oauth")
 
 router = APIRouter(tags=["oauth"])
 
@@ -363,6 +366,33 @@ def _token_response(svc: Services, *, subject, tenant, client_id, scope, roles,
     return body
 
 
+def _require_still_member(svc: Services, refresh_token: str, payload: dict) -> None:
+    """Refuse a refresh whose subject no longer holds a role in its tenant.
+
+    The grant re-mints from the roles stored in the token, so without this a
+    member removed by ANY path (the admin UI, a suspension, a direct LDAP edit)
+    kept a working OAuth client for the whole refresh lifetime. A refused
+    non-member's token is burned — it can never become valid again without a
+    fresh authorisation. A directory that cannot answer fails CLOSED and leaves
+    the token intact, so the client works again once LDAP is back."""
+    subject = str(payload.get("user") or "")
+    tenant = str(payload.get("tenant") or "")
+    try:
+        user = svc.ldap.get_user(subject) if subject else None
+        roles = svc.ldap.user_roles(tenant, user["uid"]) if (user and tenant) else []
+    except Exception as e:  # noqa: BLE001
+        log.warning("refresh for %s in %s refused: membership check failed: %s",
+                    subject, tenant, e)
+        raise HTTPException(status_code=503, detail={
+            "error": "temporarily_unavailable",
+            "error_description": "the directory could not be reached"})
+    if not roles:
+        svc.oauth_codes.consume_refresh(refresh_token)
+        raise HTTPException(status_code=400, detail={
+            "error": "invalid_grant",
+            "error_description": "the user is no longer a member of this tenant"})
+
+
 @router.post("/oauth/token")
 def token(
     request: Request,
@@ -409,6 +439,7 @@ def token(
         peeked = svc.oauth_codes.peek_refresh(refresh_token)
         if peeked is not None and peeked.get("client_id") == client.client_id:
             _require_live_tenant(svc, peeked.get("tenant", ""))
+            _require_still_member(svc, refresh_token, peeked)
         payload = svc.oauth_codes.consume_refresh(refresh_token)
         if payload is None or payload.get("client_id") != client.client_id:
             raise HTTPException(status_code=400, detail={"error": "invalid_grant"})

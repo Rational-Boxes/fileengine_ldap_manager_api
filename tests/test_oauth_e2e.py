@@ -97,6 +97,12 @@ def client(signing_pem):
         oauth_client_pepper="e2e-pepper-" + secrets.token_hex(4),
         database_url=_db_url(), redis_url=_redis_url())
     app = create_app(s)
+    # Isolated from LDAP: the refresh grant's membership re-check sees USER as
+    # a member of TENANT.
+    from types import SimpleNamespace
+    app.state.services.ldap = SimpleNamespace(
+        get_user=lambda uid: {"uid": uid, "email": uid},
+        user_roles=lambda t, uid: ["administrators"] if t == TENANT else [])
     admin = Identity(user=USER, tenant=TENANT, roles=["administrators"], authenticated=True)
     app.dependency_overrides[require_identity] = lambda: admin
     app.dependency_overrides[require_tenant_admin] = lambda: admin

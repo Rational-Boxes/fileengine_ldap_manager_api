@@ -55,7 +55,7 @@ from ..deps import Services, services
 from ..tenant_access import is_service_principal
 from ..user_revocation import RevocationUnavailable
 from .admin_roles import ADMINS
-from .admin_users import is_last_administrator, remove_from_tenant
+from .admin_users import is_last_administrator, remove_from_tenant, revoke_tenant_oauth
 
 log = logging.getLogger("ldap_manager.suspend")
 
@@ -144,6 +144,7 @@ def suspend(body: SuspendIn, svc: Services = Depends(services),
                        action="user_suspend",
                        detail={"reason": body.reason, "incident_id": body.incident_id,
                                "roles": roles},
+                       mail=mail, revoke_oauth=False,   # step 4 below, reported
                        audit_failure_detail={"code": "audit_unavailable"})
 
     subjects = [target, mail]
@@ -151,9 +152,7 @@ def suspend(body: SuspendIn, svc: Services = Depends(services),
 
     # 4: OAuth grants (refresh tokens + codes in Redis; remembered consent in PG).
     try:
-        svc.oauth_codes.revoke_for_user(tenant, subjects)
-        if svc.oauth_consent.enabled():
-            svc.oauth_consent.revoke_all_for_user(tenant, subjects)
+        revoke_tenant_oauth(svc, tenant, subjects)
     except Exception as e:  # noqa: BLE001
         log.error("suspend %s in %s: OAuth grant revocation failed: %s", target, tenant, e)
         failed.append("oauth_grants")
