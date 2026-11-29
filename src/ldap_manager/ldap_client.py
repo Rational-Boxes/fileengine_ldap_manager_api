@@ -209,6 +209,24 @@ class LdapClient:
                 return None
             return self._to_user(c.entries[0])
 
+    def is_pending_invite(self, uid: str) -> bool:
+        """True when the account has NO password yet — the pending-invite state.
+
+        An invited account is created without ``userPassword`` and gains one only
+        when the invite (or a reset) is accepted. Asked as a NEGATED presence
+        filter so the answer fails CLOSED: if the bind cannot see
+        ``userPassword``, ``(!(userPassword=*))`` evaluates Undefined, nothing
+        matches, and the account reads as having a password — so a set-password
+        link is withheld, never sent to an account that may already have one.
+        The hash itself is never requested.
+        """
+        q = escape_filter_chars(uid)
+        with self._session(False) as c:
+            c.search(self.s.ldap_user_base,
+                     f"(&(objectClass=inetOrgPerson)(|(uid={q})(mail={q}))(!(userPassword=*)))",
+                     search_scope=SUBTREE, attributes=["uid"])
+            return bool(c.entries)
+
     def _to_user(self, entry) -> LdapUser:
         def val(attr: str) -> str:
             v = entry[attr].value if attr in entry else None

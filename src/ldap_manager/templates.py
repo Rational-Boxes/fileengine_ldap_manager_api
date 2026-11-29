@@ -22,8 +22,11 @@ below. Allowed placeholders per kind are validated on save.
 """
 from __future__ import annotations
 
+import logging
+import re
 import threading
 from dataclasses import dataclass
+from html.parser import HTMLParser
 
 from .config import Settings
 from .email import placeholders_in
@@ -54,6 +57,12 @@ ALLOWED: dict[str, set[str]] = {
                      "drive_host", "reset_link", "expires"},
 }
 
+# Placeholders whose value is a URL carrying a live secret (a set-password or
+# reset token). Escaping the value keeps it from breaking out of an attribute,
+# but not from being embedded in SOMEONE ELSE's URL — so these may appear only
+# as the complete href of a link (see :func:`_check_token_links`).
+TOKEN_PLACEHOLDERS = frozenset({"invite_link", "reset_link"})
+
 TENANT_KINDS = (NEW_USER, ACCESS_GRANTED, TWO_FA_EMAIL, SHARE_OTP_EMAIL)
 
 
@@ -69,10 +78,13 @@ DEFAULTS: dict[str, Template] = {
         subject="You've been invited to {{tenant}}",
         body=(
             "<p>Hi {{display_name}},</p>"
-            "<p>An account has been created for you on <strong>{{tenant}}</strong>"
-            " by {{inviter}}. Set your password to get started:</p>"
+            # Worded for both sends: the first invite and a re-sent one, whose
+            # account was created earlier. "An account has been created" was
+            # false for a resend.
+            "<p>{{inviter}} has invited you to <strong>{{tenant}}</strong>."
+            " Set your password to get started:</p>"
             "<p><a href=\"{{invite_link}}\">Set your password</a> (expires {{expires}}).</p>"
-            "<p>Roles granted: {{roles}}.</p>"
+            "<p>Your roles: {{roles}}.</p>"
         ),
     ),
     ACCESS_GRANTED: Template(
@@ -165,14 +177,103 @@ class TemplateError(ValueError):
     pass
 
 
+log = logging.getLogger(__name__)
+
+
+def _token_placeholder_re(name: str) -> "re.Pattern[str]":
+    return re.compile(r"\{\{\s*" + re.escape(name) + r"\s*\}\}")
+
+
+class _HrefScan(HTMLParser):
+    """Counts the occurrences of one placeholder that are exactly the whole,
+    QUOTED ``href`` of an ``<a>`` carrying no ``ping``. Everything else the
+    parser sees (text, comments, other attributes, other tags) is not counted,
+    so comparing this count with the raw total finds every other occurrence."""
+
+    def __init__(self, raw: str, name: str):
+        super().__init__(convert_charrefs=True)
+        self.raw = raw
+        self.ph = _token_placeholder_re(name)
+        self.good = 0
+
+    def _handle(self, tag, attrs):
+        if tag != "a":
+            return
+        names = {k for k, _ in attrs}
+        start = self.get_starttag_text() or ""
+        for k, v in attrs:
+            if k != "href" or v is None or not self.ph.fullmatch(v):
+                continue
+            # The value must have been QUOTED in the source: an unquoted href
+            # ends at whitespace or '>' that a value could otherwise steer.
+            if not re.search(r"""href\s*=\s*(["'])\s*""" + self.ph.pattern + r"""\s*\1""",
+                             start, re.I):
+                continue
+            # <a ping> POSTs to that URL on click with the href in Ping-To.
+            if "ping" in names:
+                continue
+            self.good += 1
+
+    handle_starttag = _handle
+    handle_startendtag = _handle
+
+
+def _check_token_links(subject: str, body: str, allowed: set[str]) -> None:
+    """Each token-carrying placeholder may appear only as ``href="{{x}}"`` (or
+    ``href='{{x}}'``) on an ``<a>`` — never in the subject, in text, in another
+    attribute or tag, or with anything before or after it in the URL.
+
+    The source is PARSED rather than pattern-matched, because a pattern finds
+    ``href="{{invite_link}}"`` just as happily inside a single-quoted ``src`` of
+    an image pointing at someone else's server."""
+    for name in sorted(TOKEN_PLACEHOLDERS & allowed):
+        ph = _token_placeholder_re(name)
+        rule = (f"{{{{{name}}}}} carries a one-time token, so it may appear only as "
+                f'a link\'s complete address: href="{{{{{name}}}}}"')
+        if ph.search(subject or ""):
+            raise TemplateError(f"{rule} (it may not appear in the subject)")
+        total = len(ph.findall(body or ""))
+        if not total:
+            continue
+        scan = _HrefScan(body, name)
+        try:
+            scan.feed(body)
+            scan.close()
+        except Exception:
+            scan.good = -1
+        if scan.good != total:
+            raise TemplateError(rule)
+
+
 def validate(kind: str, subject: str, body: str) -> None:
-    """Reject unknown kinds or unsupported placeholders (§5.1)."""
+    """Reject unknown kinds, unsupported placeholders (§5.1), and a token link
+    anywhere but a link's complete href (S2)."""
     if kind not in ALLOWED:
         raise TemplateError(f"unknown template kind: {kind}")
     used = placeholders_in(subject) | placeholders_in(body)
     unknown = used - ALLOWED[kind]
     if unknown:
         raise TemplateError("unsupported placeholders: " + ", ".join(sorted(unknown)))
+    _check_token_links(subject, body, ALLOWED[kind])
+
+
+def check_stored_templates(store: "TemplateStore") -> list[tuple[str, str, str]]:
+    """Re-validate every stored template and LOG each one that no longer passes.
+
+    Run at startup, because the rules tighten over time and a row saved under an
+    older rule is still sent. Nothing is deleted or reverted: the tenant's text is
+    theirs, and an operator decides. A database error is logged, never raised —
+    this must not stop the service from starting.
+    """
+    try:
+        failures = store.revalidate_all()
+    except Exception as e:
+        log.warning("templates: could not re-validate stored templates: %s", e)
+        return []
+    for tenant, kind, err in failures:
+        log.warning("templates: stored template tenant=%s kind=%s no longer validates "
+                    "(still in use until fixed or reverted): %s", tenant, kind, err)
+    return failures
 
 
 _DDL = """
@@ -246,6 +347,26 @@ class TemplateStore:
                 (tenant, kind, subject, body),
             )
             conn.commit()
+
+    def all_custom(self) -> list[tuple[str, str, str, str]]:
+        """Every stored row as ``(tenant, kind, subject, body)``."""
+        if not self.enabled:
+            return []
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT tenant, kind, subject, body FROM email_templates"
+                        " ORDER BY tenant, kind")
+            return [tuple(r) for r in cur.fetchall()]
+
+    def revalidate_all(self) -> list[tuple[str, str, str]]:
+        """``(tenant, kind, reason)`` for each stored row that fails
+        :func:`validate` today."""
+        out = []
+        for tenant, kind, subject, body in self.all_custom():
+            try:
+                validate(kind, subject, body)
+            except TemplateError as e:
+                out.append((tenant, kind, str(e)))
+        return out
 
     def revert(self, tenant: str, kind: str) -> None:
         """Delete the custom row → fall back to default (no-op if none)."""

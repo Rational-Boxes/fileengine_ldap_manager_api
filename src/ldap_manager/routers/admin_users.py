@@ -99,15 +99,15 @@ def create_user(body: UserCreate, svc: Services = Depends(services),
     prior existence, name, or membership escapes.
     """
     email = str(body.email)
+    # Reserved and system roles first, in any case or spacing. Existence is not
+    # the check: a planted or worker group is a real one in LDAP.
+    reject_system_roles(body.roles, "assigned")
     # Every named role must exist in this tenant. Checked before any write, because
     # a bogus role would otherwise leave a half-added principal (see §4).
     known = {r["name"] for r in svc.ldap.list_roles(ident.tenant)}
     unknown = sorted(set(body.roles) - known)
     if unknown:
         raise HTTPException(status_code=400, detail=f"unknown role(s): {', '.join(unknown)}")
-    # `known` comes from LDAP, which still holds the system roles — being a real
-    # role is what makes this reachable, so existence is not the check.
-    reject_system_roles(body.roles, "assigned")
 
     existing = svc.ldap.get_user(email)
     if existing:
@@ -168,13 +168,55 @@ def _add_existing_to_tenant(svc: Services, ident: Identity, uid: str,
 
 @router.post("/{uid}/reinvite", status_code=204)
 def reinvite(uid: str, svc: Services = Depends(services), ident: Identity = Depends(require_tenant_admin)):
-    u = svc.ldap.get_user(uid)
-    if not u:
+    """Re-send the set-password invite to a PENDING member of this tenant.
+
+    The mail carries a working set-password token, and accepting it needs no
+    proof of any old password, so who may receive one is the whole security of
+    this route (PLAN_security_and_function_gaps.md S2):
+
+      * **only a member of the caller's tenant** — anyone else, and an address
+        with no account at all, get the same 404, so the route cannot be used to
+        learn whether an account exists or to target another tenant's people;
+      * **only an account with no password yet** — a member who has one gets a
+        409 telling the admin to have them use *Forgot password*. That flow mails
+        the account holder's own address on their own request, and never offers
+        an admin a password operation on an account that already has one;
+      * **rate-limited per (tenant, uid)**, so a pending person cannot be
+        mail-bombed.
+
+    Every outcome is audited, including the ones that send nothing. The audit is
+    best-effort: re-sending is a notification, not a directory change.
+    """
+    def audit(outcome: str, reason: str | None = None) -> None:
+        svc.audit.emit(category="user", action="invite_send", outcome=outcome,
+                       actor=ident.user, tenant=ident.tenant, target_uid=uid,
+                       target_type="principal",
+                       **({"detail": {"reason": reason}} if reason else {}))
+
+    try:
+        user, roles = _member_or_404(svc, ident, uid)
+    except HTTPException as e:
+        if e.status_code != 404:
+            raise
+        audit("denied", "not_member")
+        # ONE answer for "no such account" and "not yours" (_member_or_404's two
+        # messages differ, which would say which it was).
         raise HTTPException(status_code=404, detail="user not found")
-    # Best-effort: re-sending an invite is a notification, not a directory change.
-    svc.audit.emit(category="user", action="invite_send", outcome="ok", actor=ident.user,
-                   tenant=ident.tenant, target_uid=uid, target_type="principal")
-    _send_invite(svc, ident, uid, u.get("display_name", uid), [])
+    target = user["uid"]
+    if not svc.ldap.is_pending_invite(target):
+        audit("denied", "has_password")
+        raise HTTPException(status_code=409, detail={
+            "code": "has_password",
+            "message": "This person has already set a password, so no invite was sent. "
+                       "Ask them to use Forgot password on the sign-in page.",
+        })
+    s = svc.settings
+    if not svc.tokens.rate_ok(f"reinvite:{ident.tenant}:{target.lower()}",
+                              s.reinvite_rate_per_window, s.reinvite_rate_window_s):
+        audit("denied", "rate_limited")
+        raise HTTPException(status_code=429, detail="too many invites re-sent to this person; try later")
+    audit("ok")
+    _send_invite(svc, ident, target, user.get("display_name", target), roles)
 
 
 def _send_invite(svc: Services, ident: Identity, uid: str, display_name: str, roles: list[str]) -> None:
@@ -208,12 +250,12 @@ def _member_or_404(svc: Services, ident: Identity, uid: str) -> tuple[dict, list
     profile is only this tenant's to see for its own members, and saying "exists,
     but not yours" would leak the directory §6 keeps closed.
     """
+    # ONE answer for "no such account" and "not a member here": two messages
+    # let a tenant admin test whether any address has an account anywhere.
     user = svc.ldap.get_user(uid)
-    if not user:
+    roles = svc.ldap.user_roles(ident.tenant, user["uid"]) if user else []
+    if not user or not roles:
         raise HTTPException(status_code=404, detail="user not found")
-    roles = svc.ldap.user_roles(ident.tenant, user["uid"])
-    if not roles:
-        raise HTTPException(status_code=404, detail="user is not a member of this tenant")
     return user, roles
 
 
@@ -258,6 +300,10 @@ def set_user_roles(uid: str, body: UserRolesUpdate, svc: Services = Depends(serv
     target = user["uid"]
     known = {r["name"] for r in svc.ldap.list_roles(ident.tenant)}
     wanted = {r.strip() for r in body.roles if r and r.strip()}
+    # GRANTING a reserved or system role is refused before anything else (any
+    # case or spacing — LDAP would match it). Keeping one already held is no
+    # change, and dropping one is a correction (see below).
+    reject_system_roles(wanted - set(current), "assigned")
     unknown = sorted(wanted - known)
     if unknown:
         raise HTTPException(status_code=400, detail=f"unknown role(s): {', '.join(unknown)}")
@@ -274,7 +320,6 @@ def set_user_roles(uid: str, body: UserRolesUpdate, svc: Services = Depends(serv
     # ldap_user_base, so _member_or_404 never resolves one — so the only thing a
     # drop can clear is a person who wrongly holds the role, which is a
     # correction. Blocking it would make that mistake unfixable through the API.
-    reject_system_roles(add, "assigned")
     if ADMINS in drop:
         _guard_admin_removal(svc, ident, target)
     # Fail-closed write-ahead (§6): the whole diff is recorded before any of it
