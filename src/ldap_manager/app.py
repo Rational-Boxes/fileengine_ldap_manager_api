@@ -41,9 +41,10 @@ from .oauth_store import OAuthClientStore
 from .oauth_codes import OAuthCodeStore
 from .oauth_keys import OAuthKeys
 from .oauth_consent import OAuthConsentStore
+from .user_revocation import UserRevocationStore
 from .routers import (admin_roles, admin_templates, admin_users, health, me,
                       public_auth, twofa, service_cred, share_otp, oauth, admin_oauth,
-                      tenant_onboarding)
+                      tenant_onboarding, user_suspend)
 
 
 def build_services(settings: Settings) -> Services:
@@ -66,6 +67,7 @@ def build_services(settings: Settings) -> Services:
         oauth_codes=OAuthCodeStore(settings.redis_url),
         oauth_keys=OAuthKeys(settings.oauth_signing_key),
         oauth_consent=OAuthConsentStore(settings),
+        revocation=UserRevocationStore.from_settings(settings),
     )
 
 
@@ -150,6 +152,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(oauth.router)          # OAuth/OIDC authority (Phase 1.7)
     app.include_router(admin_oauth.router)    # tenant-admin client registry
     app.include_router(tenant_onboarding.router)  # welcome mail for a new tenant admin
+    app.include_router(user_suspend.router)       # auto_disable enforcement (audit_service)
     return app
 
 

@@ -496,6 +496,73 @@ def test_removal_skips_credential_purge_when_the_store_is_disabled(env):
     assert fake.service_cred.purged == []
 
 
+class FakeOAuth:
+    """Records the OAuth-grant and consent revocations a removal asks for."""
+
+    def __init__(self):
+        self.revoked: list = []
+        self.consents: list = []
+        self.fail = False
+
+    def revoke_for_user(self, tenant, subjects):
+        if self.fail:
+            raise RuntimeError("redis token store down")
+        self.revoked.append((tenant, sorted(subjects)))
+        return 1
+
+    def enabled(self):
+        return True
+
+    def revoke_all_for_user(self, tenant, user_ids):
+        self.consents.append((tenant, sorted(user_ids)))
+        return 1
+
+
+def _with_oauth(fake):
+    o = FakeOAuth()
+    fake.oauth_codes = o
+    fake.oauth_consent = o
+    return o
+
+
+def test_removal_revokes_this_tenants_oauth_grants_and_consents(env):
+    # The refresh grant used to re-mint from the roles stored in the token, so a
+    # removed member's OAuth client (BCF) kept working for the refresh lifetime.
+    c, fake = env
+    o = _with_oauth(fake)
+    fake.ldap.users["ann@acme.test"]["email"] = "ann.adams@acme.test"
+    assert c.delete("/v1/admin/users/ann@acme.test").status_code == 200
+    assert o.revoked == [(TENANT, ["ann.adams@acme.test", "ann@acme.test"])]
+    assert o.consents == [(TENANT, ["ann.adams@acme.test", "ann@acme.test"])]
+
+
+def test_removal_survives_a_failing_oauth_revocation(env):
+    # Best-effort like the credential purge: the role removal is what revokes,
+    # and the refresh grant now re-checks membership anyway.
+    c, fake = env
+    o = _with_oauth(fake)
+    o.fail = True
+    r = c.delete("/v1/admin/users/ann@acme.test")
+    assert r.status_code == 200
+    assert fake.ldap.user_roles(TENANT, "ann@acme.test") == []
+
+
+def test_removal_refused_by_audit_revokes_no_oauth_grants(env):
+    c, fake = env
+    o = _with_oauth(fake)
+    fake.audit.ok = False
+    assert c.delete("/v1/admin/users/ann@acme.test").status_code == 503
+    assert o.revoked == [] and o.consents == []
+
+
+def test_removal_skips_consent_when_the_store_is_disabled(env):
+    c, fake = env
+    o = _with_oauth(fake)
+    o.enabled = lambda: False
+    assert c.delete("/v1/admin/users/ann@acme.test").status_code == 200
+    assert o.consents == [] and len(o.revoked) == 1
+
+
 # --------------------------- system roles ----------------------------------
 #
 # `file_services` is the per-tenant role the four background workers hold. The

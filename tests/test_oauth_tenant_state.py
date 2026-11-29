@@ -71,6 +71,10 @@ def _client(tenant="acme", state="live"):
                     token_endpoint_auth_method="client_secret_basic", trusted=True)
     svc.oauth_clients = _Clients(c)
     svc.oauth_codes = _Codes()
+    # The refresh grant re-checks membership; the subject is a member here.
+    svc.ldap = SimpleNamespace(
+        get_user=lambda uid: {"uid": uid, "email": uid},
+        user_roles=lambda t, uid: ["editors"] if t == tenant else [])
     states = {tenant: state}
     oauth_router.TENANT_GATE = TenantStateGate(SimpleNamespace(
         tenant_state=lambda t: {"found": t in states, "state": states.get(t, "")}))

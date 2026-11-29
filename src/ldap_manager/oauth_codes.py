@@ -117,3 +117,38 @@ class OAuthCodeStore:
         if raw is None:
             return None
         return json.loads(raw.decode("utf-8") if isinstance(raw, bytes) else raw)
+
+    # ------------------------------------------------------------- revocation
+    def revoke_for_user(self, tenant: str, subjects) -> int:
+        """Delete every refresh token and authorization code whose payload names
+        one of ``subjects`` (uid or mail, any case) in ``tenant``. Returns how many.
+
+        For suspension (PLAN_security_and_function_gaps.md Phase 2 §1 step 4).
+        The refresh grant re-mints from the payload's ``roles`` without reading
+        the directory again, so a refresh token that outlived a suspension would
+        keep minting tokens carrying the roles just removed. There is no per-user
+        index (keys are hashes of the token), so this walks the two namespaces;
+        they hold only live, TTL-bounded grants. Raises if Redis is unreachable —
+        the caller must not report the grants revoked when they were not."""
+        if self._r is None:
+            return 0
+        t = str(tenant or "").strip().lower()
+        who = {str(s).strip().lower() for s in (subjects or []) if str(s or "").strip()}
+        if not t or not who:
+            return 0
+        doomed = []
+        for kind in (_REFRESH, _CODE):
+            for key in self._r.scan_iter(match=f"ldapmgr:{kind}:*", count=500):
+                raw = self._r.get(key)
+                if raw is None:
+                    continue
+                try:
+                    p = json.loads(raw.decode("utf-8") if isinstance(raw, bytes) else raw)
+                except (ValueError, UnicodeDecodeError):
+                    continue
+                if not isinstance(p, dict):
+                    continue
+                if (str(p.get("tenant", "")).strip().lower() == t
+                        and str(p.get("user", "")).strip().lower() in who):
+                    doomed.append(key)
+        return int(self._r.delete(*doomed) or 0) if doomed else 0
