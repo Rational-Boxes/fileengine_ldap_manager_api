@@ -99,15 +99,15 @@ def create_user(body: UserCreate, svc: Services = Depends(services),
     prior existence, name, or membership escapes.
     """
     email = str(body.email)
+    # Reserved and system roles first, in any case or spacing. Existence is not
+    # the check: a planted or worker group is a real one in LDAP.
+    reject_system_roles(body.roles, "assigned")
     # Every named role must exist in this tenant. Checked before any write, because
     # a bogus role would otherwise leave a half-added principal (see §4).
     known = {r["name"] for r in svc.ldap.list_roles(ident.tenant)}
     unknown = sorted(set(body.roles) - known)
     if unknown:
         raise HTTPException(status_code=400, detail=f"unknown role(s): {', '.join(unknown)}")
-    # `known` comes from LDAP, which still holds the system roles — being a real
-    # role is what makes this reachable, so existence is not the check.
-    reject_system_roles(body.roles, "assigned")
 
     existing = svc.ldap.get_user(email)
     if existing:
@@ -258,6 +258,10 @@ def set_user_roles(uid: str, body: UserRolesUpdate, svc: Services = Depends(serv
     target = user["uid"]
     known = {r["name"] for r in svc.ldap.list_roles(ident.tenant)}
     wanted = {r.strip() for r in body.roles if r and r.strip()}
+    # GRANTING a reserved or system role is refused before anything else (any
+    # case or spacing — LDAP would match it). Keeping one already held is no
+    # change, and dropping one is a correction (see below).
+    reject_system_roles(wanted - set(current), "assigned")
     unknown = sorted(wanted - known)
     if unknown:
         raise HTTPException(status_code=400, detail=f"unknown role(s): {', '.join(unknown)}")
@@ -274,7 +278,6 @@ def set_user_roles(uid: str, body: UserRolesUpdate, svc: Services = Depends(serv
     # ldap_user_base, so _member_or_404 never resolves one — so the only thing a
     # drop can clear is a person who wrongly holds the role, which is a
     # correction. Blocking it would make that mistake unfixable through the API.
-    reject_system_roles(add, "assigned")
     if ADMINS in drop:
         _guard_admin_removal(svc, ident, target)
     # Fail-closed write-ahead (§6): the whole diff is recorded before any of it
