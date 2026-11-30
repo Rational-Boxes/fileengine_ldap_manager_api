@@ -138,6 +138,9 @@ class TemplateOut(BaseModel):
     subject: str
     body: str
     customized: bool
+    # What this email accepts (F5). The editor builds its hint from this
+    # instead of a hard-coded list that was wrong for most tabs.
+    placeholders: list[str] = []
 
 
 class TemplateUpdate(BaseModel):

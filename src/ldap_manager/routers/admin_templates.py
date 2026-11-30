@@ -24,17 +24,28 @@ from fastapi import APIRouter, Depends, HTTPException
 from ..deps import Services, require_tenant_admin, services
 from ..identity import Identity
 from ..schemas import TemplateOut, TemplateUpdate
-from ..templates import TENANT_KINDS, TemplateError, validate
+from ..templates import ALLOWED, TENANT_KINDS, TemplateError, validate
 from .. import email as email_mod
 
 router = APIRouter(prefix="/v1/admin/email-templates")
 
+# Made-up details for Preview and Send test. Every placeholder any editable
+# email accepts has one (F5): the code emails used to render with a blank code,
+# sender and time, so the preview could not show what a recipient would see.
 _SAMPLE = {
     "display_name": "Alex Doe", "email": "alex@example.com", "tenant": "acme",
     "invite_link": "https://app.example.com/set-password?token=SAMPLE",
     "app_link": "https://acme.example.com", "expires": "72h",
     "inviter": "admin@example.com", "roles": "contributors, editors",
+    "code": "482913",
+    "sender": "Sam Sender (sam@example.com)",
+    "sent_at": "2 Dec 2026, 14:05 UTC",
 }
+
+
+def _out(kind, t) -> TemplateOut:
+    return TemplateOut(kind=kind, subject=t.subject, body=t.body, customized=t.customized,
+                       placeholders=sorted(ALLOWED[kind]))
 
 
 def _require_kind(kind: str) -> str:
@@ -47,16 +58,14 @@ def _require_kind(kind: str) -> str:
 def list_templates(svc: Services = Depends(services), ident: Identity = Depends(require_tenant_admin)):
     out = []
     for kind in TENANT_KINDS:
-        t = svc.templates.get(ident.tenant, kind)
-        out.append(TemplateOut(kind=kind, subject=t.subject, body=t.body, customized=t.customized))
+        out.append(_out(kind, svc.templates.get(ident.tenant, kind)))
     return out
 
 
 @router.get("/{kind}", response_model=TemplateOut)
 def get_template(kind: str, svc: Services = Depends(services), ident: Identity = Depends(require_tenant_admin)):
     kind = _require_kind(kind)
-    t = svc.templates.get(ident.tenant, kind)
-    return TemplateOut(kind=kind, subject=t.subject, body=t.body, customized=t.customized)
+    return _out(kind, svc.templates.get(ident.tenant, kind))
 
 
 @router.put("/{kind}", response_model=TemplateOut)
@@ -66,7 +75,8 @@ def put_template(kind: str, body: TemplateUpdate, svc: Services = Depends(servic
         svc.templates.put(ident.tenant, kind, body.subject, body.body)
     except TemplateError as e:
         raise HTTPException(status_code=422, detail=str(e))
-    return TemplateOut(kind=kind, subject=body.subject, body=body.body, customized=True)
+    return TemplateOut(kind=kind, subject=body.subject, body=body.body, customized=True,
+                       placeholders=sorted(ALLOWED[kind]))
 
 
 @router.delete("/{kind}", status_code=204)
@@ -90,11 +100,22 @@ def preview(kind: str, body: TemplateUpdate | None = None, svc: Services = Depen
 
 
 @router.post("/{kind}/test", status_code=204)
-def send_test(kind: str, svc: Services = Depends(services), ident: Identity = Depends(require_tenant_admin)):
+def send_test(kind: str, body: TemplateUpdate | None = None, svc: Services = Depends(services),
+              ident: Identity = Depends(require_tenant_admin)):
+    """Mail the draft on screen when one is sent (F5), validated exactly as Save
+    would; with no body, the saved version (older clients)."""
     kind = _require_kind(kind)
     if not svc.mailer.enabled:
         raise HTTPException(status_code=503, detail="SMTP not configured")
-    t = svc.templates.get(ident.tenant, kind)
+    if body is not None:
+        try:
+            validate(kind, body.subject, body.body)
+        except TemplateError as e:
+            raise HTTPException(status_code=422, detail=str(e))
+        subject, html = body.subject, body.body
+    else:
+        t = svc.templates.get(ident.tenant, kind)
+        subject, html = t.subject, t.body
 
     # ident.user is a UID, not an address. Handing it to the mailer put a bare
     # username in RCPT TO, which a real relay rejects outright:
@@ -114,5 +135,5 @@ def send_test(kind: str, svc: Services = Depends(services), ident: Identity = De
             detail=(f"{ident.user} has no usable mail attribute in the directory, "
                     "so there is nowhere to send the test."))
 
-    svc.mailer.send(to_addr, "[test] " + email_mod.render_subject(t.subject, _SAMPLE),
-                    email_mod.render(t.body, _SAMPLE))
+    svc.mailer.send(to_addr, "[test] " + email_mod.render_subject(subject, _SAMPLE),
+                    email_mod.render(html, _SAMPLE))
