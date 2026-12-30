@@ -411,8 +411,12 @@ class LdapClient:
 # ---- DN utilities ----
 def _escape_dn(v: str) -> str:
     """RFC 4514 §2.4 value escaping: the special characters anywhere, plus a
-    leading space or '#' and a trailing space. Unescaped, `uid=bob ` is normalised
-    by the directory to `uid=bob` — another user's entry."""
+    leading space or '#' and a trailing space. An unescaped leading '#' is parsed
+    as a hex BER value (invalidDNSyntax); an unescaped edge space is not even part
+    of the value. NOTE: escaping makes the DN well-formed, but it does NOT make
+    `uid=bob\\ ` a different entry from `uid=bob` — the directory's uid matching
+    rule ignores insignificant spaces (measured on the dev OpenLDAP, 2026-12-30).
+    Refusing edge-whitespace uids is a boundary decision; see TESTING_REPORT.md."""
     v = v or ""
     out = []
     last = len(v) - 1

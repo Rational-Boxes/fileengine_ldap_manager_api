@@ -157,8 +157,9 @@ def test_fuzz_tenant_from_role_dn_round_trip():
     ("a b", "a b"), (" ", "\\ "), ("  ", "\\ \\ "),
 ])
 def test_escape_dn_follows_rfc4514_for_edge_spaces_and_a_leading_hash(raw, escaped):
-    """RFC 4514 §2.4: a leading space or '#' and a trailing space are escaped. Unescaped,
-    `uid=bob ,...` is normalised by the directory to `uid=bob` — bob's entry."""
+    """RFC 4514 §2.4: a leading space or '#' and a trailing space are escaped. (The
+    directory still MATCHES `uid=bob\\ ` to bob's entry — the uid matching rule
+    ignores insignificant spaces — so this is DN well-formedness, not isolation.)"""
     assert _escape_dn(raw) == escaped
 
 

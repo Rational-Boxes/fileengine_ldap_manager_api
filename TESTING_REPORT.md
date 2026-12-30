@@ -99,7 +99,7 @@ All targets run at 200 iterations by default. They passed under seeds 20261230, 
 | `…clamp_ttl_stays_in_bounds` | lo ≤ out ≤ hi, identity inside the range | ±2**63, 2**64, 10**30, 0, -1 | pass |
 | `test_twofa_internal_unit::test_fuzz_verify_body_is_answered_cleanly` (HTTP) | only 200/400/422; `ok` is true only for the real uid's window code via TOTP | wrong types, nested JSON, missing fields, 100k code, NUL, signs | pass (known-crash classes are excluded and pinned below) |
 
-## Product bugs found (each pinned by a strict xfail, none fixed here)
+## Product bugs found (were pinned by strict xfails; all fixed, see Resolved)
 
 | id | bug | pinned by |
 |---|---|---|
@@ -116,3 +116,76 @@ All targets run at 200 iterations by default. They passed under seeds 20261230, 
 - **uid rate-limit bucket is not normalised.** `2fa:uid:{uid}` is not normalised (case or whitespace). If the bridge ever forwards the typed spelling, `Ann@x` and `ann@x` would get separate buckets. This was not measured against the bridge.
 - **Dev XFF trust.** With `FILEENGINE_TRUSTED_PROXIES` unset, the first X-Forwarded-For hop is trusted, so the IP bucket can be rotated. The uid bucket (now tested) is what holds.
 - **Live suites.** Run `test_oauth_e2e.py` and `test_twofa_endpoints.py` once the :5434 Postgres and :6379 Redis are back. They were not run on this branch.
+
+## Resolved (fix/hardening-findings)
+
+2026-12-30. Every strict xfail is now an ordinary passing regression test (no xfail
+is left in the repo), and the fuzz exclusions for these classes are gone
+(`_known_crash` in `test_twofa_internal_unit.py`, the surrogate branch in
+`test_fuzz_roles_and_claims.py` now asserts 400/422, the DN round-trips no longer
+skip edge spaces or a leading `#`).
+
+| id | fix |
+|---|---|
+| B1 | `app.py`: `install_validation_handler` registers a `RequestValidationError` handler (installed by `create_app`) that returns the same `{"detail": [...]}` 422 with type/loc/msg and a repr-truncated `ctx`, never the `input`. Surrogates and NaN/Infinity literals are 422, not 500. |
+| B2 | `twofa.py` `totp_verify`: ASCII digits only (`isascii() and isdigit()`). |
+| B2b | `twofa.py` `hash_recovery_code`: a non-ASCII code (checked before `upper()`, since `'ß'.upper()=='SS'`) hashes to a NUL-prefixed digest that cannot equal a stored one, so it is a clean `{"ok": false}`. Also `tokens.py` `consume_code`: a non-ASCII email/share-OTP code is a miss (a lone surrogate made `_hash` raise — found by the un-excluded fuzz). |
+| B3 | `jwt_verify.py` `verify_hs256`: a non-ASCII token is refused (None -> 401) before any encode. |
+| B4 | `jwt_verify.py`: a non-finite `exp` (`Infinity`/`NaN`/`1e999`) is refused. |
+| gap: DN escaping | `ldap_client.py` `_escape_dn` escapes a leading space or `#` and a trailing space (RFC 4514 §2.4); `_split_dn`/`_tenant_from_role_dn` keep an escaped trailing space (`_strip_rdn`). See the measured caveat under Decisions needed. |
+| gap: uid bucket | `routers/twofa.py` `_uid_bucket`: the per-uid 2FA rate bucket is `strip().lower()` (surrogates backslash-escaped so the key always encodes), used by both verify and enroll-complete. |
+
+Mutants added: M25-M33; M09/M13/M18 re-pointed at the changed source text.
+**33/33 killed.**
+
+The fuzz oracle in `test_fuzz_verify_hs256_accepts_only_a_correctly_signed_token`
+compared the signature STRING and failed at `FUZZ_SEED=1` x1000: the 43rd base64url
+character of an HS256 signature carries two unused bits, so `...v0o` and `...v0p`
+decode to the same correct MAC. It now compares decoded bytes. Not a forgery.
+
+### Test counts after
+
+| | passed | failed | skipped |
+|---|---|---|---|
+| offline (`.env` loaded by `load_settings`, so `test_twofa_endpoints.py` runs live) | 634 | 0 | 12 (`test_oauth_e2e.py`, needs exported `DATABASE_URL` + `REDIS_URL`) |
+| with `DATABASE_URL` + `REDIS_URL` exported from `.env` (Postgres :5434, Redis :6379 db 3) | 646 | 0 | 0 |
+| fuzz + 2FA unit, `FUZZ_ITERATIONS=1000`, seeds 20261230 / 1 / 7 / 99 | 74 each | 0 | 0 |
+
+Live suites: `test_twofa_endpoints.py` (6) and `test_oauth_e2e.py` (12) passed. They
+clean up their own fixture uid (`james@example.com`, the suite's own) and the OAuth
+clients they create (`oauth_client` checked empty afterwards). A read-only check
+against the dev OpenLDAP (:1389) was used for the DN caveat below; nothing was written
+to LDAP.
+
+### Deploy notes
+
+- The per-uid 2FA bucket key changes from `2fa:uid:<as typed>` to
+  `2fa:uid:<strip+lower>`: buckets in flight at deploy time restart from zero (one
+  window, `MFA_RATE_WINDOW_S`). Different spellings of one uid now share a limit.
+- A uid/tenant/role value with a leading `#` now builds a valid escaped DN
+  (`noSuchObject`) instead of `invalidDNSyntax` (which surfaced as an LdapError).
+- No env key is newly required or refused.
+
+### Decisions needed
+
+- **Edge-whitespace uids still resolve to the trimmed entry.** Measured on the dev
+  OpenLDAP: `uid=<real uid>\ ,ou=users,...` (escaped, per RFC 4514) and
+  `uid=\ <real uid>,...` both return the real entry, because the uid attribute's
+  matching rule ignores insignificant spaces. So escaping makes the DN well-formed
+  but does not separate `bob ` from `bob`. Options: (a) refuse (400) any
+  caller-supplied uid whose `strip()` differs, at the routes that turn one into a DN;
+  (b) strip it silently; (c) leave it (no cross-tenant route has been shown). 
+  Recommendation: (a), since every route still scopes by tenant membership and a
+  refusal changes no valid input.
+
+### Still open
+
+- DN values with OTHER edge whitespace (tab, newline, ...) still do not round-trip:
+  RFC 4514 needs a hex pair there and `_unescape_dn` does not decode hex pairs. The
+  DN round-trip fuzz excludes only that class.
+- `secrets.compare_digest(x_internal_auth, secret)` (internal-secret guards in
+  `routers/twofa.py`, `user_suspend.py`, `tenant_onboarding.py`) and the plain-PKCE
+  `compare_digest(verifier, challenge)` raise `TypeError` on a non-ASCII str: a 500
+  instead of a 403/400. Not pinned, not fixed here (internal callers / OAuth).
+- TOTP before one period and the dev XFF trust (above) are unchanged.
+- HS256 signatures are accepted in a non-canonical base64url spelling (see above).
