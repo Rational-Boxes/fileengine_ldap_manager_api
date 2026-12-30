@@ -28,7 +28,7 @@ from ..deps import Services, bearer_token, require_tenant_admin, services
 from ..identity import Identity
 
 log = logging.getLogger("ldap_manager.users")
-from ..schemas import (AdminUserDetail, RosterUserOut, UserCreate, UserOut, UserRemoveOut,
+from ..schemas import (AdminUserDetail, Uid, RosterUserOut, UserCreate, UserOut, UserRemoveOut,
                        UserRolesUpdate)
 from ..templates import NEW_USER
 from .. import email as email_mod
@@ -67,7 +67,7 @@ def roster(svc: Services = Depends(services), ident: Identity = Depends(require_
 
 
 @router.get("/{uid}", response_model=UserOut)
-def get_user(uid: str, svc: Services = Depends(services), ident: Identity = Depends(require_tenant_admin)):
+def get_user(uid: Uid, svc: Services = Depends(services), ident: Identity = Depends(require_tenant_admin)):
     u = svc.ldap.get_user(uid)
     if not u:
         raise HTTPException(status_code=404, detail="user not found")
@@ -167,7 +167,7 @@ def _add_existing_to_tenant(svc: Services, ident: Identity, uid: str,
 
 
 @router.post("/{uid}/reinvite", status_code=204)
-def reinvite(uid: str, svc: Services = Depends(services), ident: Identity = Depends(require_tenant_admin)):
+def reinvite(uid: Uid, svc: Services = Depends(services), ident: Identity = Depends(require_tenant_admin)):
     """Re-send the set-password invite to a PENDING member of this tenant.
 
     The mail carries a working set-password token, and accepting it needs no
@@ -276,7 +276,7 @@ def _detail(svc: Services, ident: Identity, user: dict, roles: list[str]) -> Adm
 
 
 @router.get("/{uid}/profile", response_model=AdminUserDetail)
-def get_user_profile(uid: str, svc: Services = Depends(services),
+def get_user_profile(uid: Uid, svc: Services = Depends(services),
                      ident: Identity = Depends(require_tenant_admin)):
     user, roles = _member_or_404(svc, ident, uid)
     return _detail(svc, ident, user, roles)
@@ -298,7 +298,7 @@ def is_last_administrator(svc: Services, tenant: str) -> bool:
 
 
 @router.put("/{uid}/roles", response_model=AdminUserDetail)
-def set_user_roles(uid: str, body: UserRolesUpdate, svc: Services = Depends(services),
+def set_user_roles(uid: Uid, body: UserRolesUpdate, svc: Services = Depends(services),
                    ident: Identity = Depends(require_tenant_admin)):
     """Set a member's roles in this tenant to exactly ``roles``. The server diffs
     against current membership so the editor can just submit the checkboxes."""
@@ -343,7 +343,7 @@ def set_user_roles(uid: str, body: UserRolesUpdate, svc: Services = Depends(serv
 
 
 @router.delete("/{uid}", response_model=UserRemoveOut)
-def remove_user(uid: str, svc: Services = Depends(services),
+def remove_user(uid: Uid, svc: Services = Depends(services),
                 ident: Identity = Depends(require_tenant_admin)):
     """Remove a user from THIS tenant: drop every role they hold here, and purge
     the door keys that let them reach it.

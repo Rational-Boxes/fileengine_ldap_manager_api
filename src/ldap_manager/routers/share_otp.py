@@ -57,6 +57,7 @@ from pydantic import BaseModel
 
 from .. import email as email_mod
 from ..deps import Services, services
+from ..schemas import RequestTenant
 from ..templates import SHARE_OTP_EMAIL
 
 log = logging.getLogger("ldap_manager.share_otp")
@@ -89,14 +90,14 @@ def require_internal(svc: Services = Depends(services),
 class ChallengeIn(BaseModel):
     link_uid: str
     email: str
-    tenant: str
+    tenant: RequestTenant
     sender: str = ""          # the link's creator, for the mail copy
 
 
 class VerifyIn(BaseModel):
     link_uid: str
     email: str
-    tenant: str
+    tenant: RequestTenant
     code: str
 
 

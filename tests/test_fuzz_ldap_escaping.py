@@ -128,17 +128,17 @@ def test_fuzz_dn_round_trip():
     base_parts = len(_split_dn(c.s.ldap_user_base))
     for i in range(N):
         uid = _fuzz.hostile_str(r)
-        # A leading/trailing SPACE and a leading '#' are now escaped (RFC 4514) and
-        # round-trip. Other edge whitespace (tab, newline, ...) still does not: RFC
-        # 4514 needs a hex pair for those and _unescape_dn does not decode hex
-        # pairs (TESTING_REPORT.md, still open), so only that class is excluded.
-        if uid.strip() != uid.strip(" "):
-            continue
+        if r.random() < 0.3:      # decision 2: edge whitespace of every kind
+            uid = r.choice([" ", "\t", "\n", "  ", "\u3000", "\r\n"]) + uid + r.choice(["", " ", "\t", "\n "])
+        # Decision 2 (2026-12-30): the uid is stripped before it is used, so the
+        # DN carries uid.strip() -- edge whitespace of any kind never reaches it.
+        # (A leading '#' and the specials are still escaped, RFC 4514.)
         dn = c.user_dn(uid)
         t = _fuzz.tag(s, i, uid)
         assert len(_split_dn(dn)) == base_parts + 1, t
-        assert _uid_from_dn(dn) == uid, t
+        assert _uid_from_dn(dn) == uid.strip(), t
         assert c.user_dn(_uid_from_dn(dn)) == dn, t
+        assert dn == c.user_dn(uid.strip()), t
 
 
 def test_fuzz_tenant_from_role_dn_round_trip():
@@ -163,12 +163,15 @@ def test_escape_dn_follows_rfc4514_for_edge_spaces_and_a_leading_hash(raw, escap
     assert _escape_dn(raw) == escaped
 
 
-@pytest.mark.parametrize("uid", ["bob ", " bob", "#bob", " ", "bob\\ ", "a, b "])
-def test_an_edge_space_uid_round_trips_through_a_dn(uid):
+@pytest.mark.parametrize("uid", ["bob ", " bob", "#bob", " ", "bob\\ ", "a, b ", "\tbob\n", " #bob "])
+def test_an_edge_space_uid_is_the_stripped_uid_in_its_dn(uid):
+    # Decision 2 (2026-12-30): `bob ` and ` bob` are `bob` -- the directory
+    # already matched them to bob's entry; now the DN says so too.
     c, _ = _client()
     dn = c.user_dn(uid)
+    assert dn == c.user_dn(uid.strip())
     assert len(_split_dn(dn)) == len(_split_dn(c.s.ldap_user_base)) + 1
-    assert _uid_from_dn(dn) == uid
+    assert _uid_from_dn(dn) == uid.strip()
     assert c.user_dn(_uid_from_dn(dn)) == dn
 
 

@@ -32,6 +32,7 @@ from .identity import Identity
 from .ldap_client import LdapClient
 from .password_policy import PasswordPolicy
 from .templates import TemplateStore
+from .tenant_access import valid_tenant_name
 from .tokens import TokenStore
 from .twofa import TwoFactorStore, TwoFactorPolicyStore
 from .service_cred import ServiceCredentialStore
@@ -90,7 +91,15 @@ def require_identity(
 ) -> Identity:
     """Scope: **self** — any caller with a valid http_bridge bearer token."""
     token = _bearer(authorization)
-    ident = svc.verifier.verify(token, (x_tenant or "").strip())
+    # Decision 1 (2026-12-30): an explicit X-Tenant must fully match [a-z0-9_]+
+    # (lower-cased first) or the request is refused; it is never passed through.
+    # An absent/empty header keeps the token's own tenant.
+    tenant = (x_tenant or "").strip()
+    if tenant:
+        tenant = valid_tenant_name(tenant)
+        if not tenant:
+            raise HTTPException(status_code=400, detail="invalid X-Tenant")
+    ident = svc.verifier.verify(token, tenant)
     if ident is None:
         raise HTTPException(status_code=401, detail="invalid or expired token")
     return ident

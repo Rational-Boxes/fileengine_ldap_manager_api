@@ -23,6 +23,8 @@ import hashlib
 import secrets
 from typing import Optional
 
+from .identity import clean_uid
+
 try:
     import redis  # type: ignore
 except Exception:  # pragma: no cover
@@ -49,6 +51,7 @@ class TokenStore:
         return f"ldapmgr:{kind}:{_hash(token)}"
 
     def _uid_index(self, uid: str) -> str:
+        uid = clean_uid(uid)
         # Hashed so a Redis dump never exposes the address; indexes a user's live
         # token keys for bulk revocation.
         return f"ldapmgr:byuid:{_hash(uid)}"
@@ -56,6 +59,7 @@ class TokenStore:
     def issue(self, kind: str, uid: str, ttl_seconds: int) -> str:
         """Mint a token for ``uid``, store ``hash → uid`` with TTL, index it under
         the uid, and return the raw token (emailed; never persisted in the clear)."""
+        uid = clean_uid(uid)
         token = secrets.token_urlsafe(32)
         if self._r is not None:
             key = self._key(kind, token)
@@ -103,6 +107,7 @@ class TokenStore:
     def revoke_all_for(self, uid: str) -> None:
         """Invalidate every outstanding invite/reset token for a user after a
         successful password set (§5.2), via the per-uid index."""
+        uid = clean_uid(uid)
         if self._r is None:
             return
         idx = self._uid_index(uid)
@@ -114,6 +119,7 @@ class TokenStore:
         pipe.execute()
 
     def _code_key(self, kind: str, uid: str) -> str:
+        uid = clean_uid(uid)
         return f"ldapmgr:{kind}:code:{_hash(uid)}"
 
     def issue_code(self, kind: str, uid: str, code: str, ttl_seconds: int) -> None:

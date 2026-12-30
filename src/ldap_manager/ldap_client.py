@@ -34,6 +34,7 @@ from typing import Iterator, Optional
 
 from .config import Settings
 from .failover import CircuitBreaker, MasterUnavailable
+from .identity import clean_uid
 
 try:
     import ldap3  # type: ignore
@@ -79,8 +80,11 @@ class LdapClient:
         self._breaker = CircuitBreaker(settings.failover_cooldown_s)
 
     # ---- DN helpers (derived from the shared base-DN overrides) ----
+    # Every uid is clean_uid()'d before it is used (decision 2): the directory
+    # treats `bob ` and ` bob` as `bob`, so the DN, the filters and the uid
+    # attribute written here do too.
     def user_dn(self, uid: str) -> str:
-        return f"uid={_escape_dn(uid)},{self.s.ldap_user_base}"
+        return f"uid={_escape_dn(clean_uid(uid))},{self.s.ldap_user_base}"
 
     def tenant_dn(self, tenant: str) -> str:
         return f"ou={_escape_dn(tenant)},{self.s.ldap_tenant_base}"
@@ -192,7 +196,7 @@ class LdapClient:
 
     # ---- users (global) ----
     def find_users(self, query: str, limit: int = 20) -> list[LdapUser]:
-        q = escape_filter_chars(query)
+        q = escape_filter_chars(clean_uid(query) or "")
         filt = f"(&(objectClass=inetOrgPerson)(|(uid={q})(uid={q}*)(mail={q})(mail={q}*)(cn={q}*)))"
         with self._session(False) as c:
             c.search(self.s.ldap_user_base, filt, search_scope=SUBTREE,
@@ -200,7 +204,7 @@ class LdapClient:
             return [self._to_user(e) for e in c.entries]
 
     def get_user(self, uid: str) -> Optional[LdapUser]:
-        q = escape_filter_chars(uid)
+        q = escape_filter_chars(clean_uid(uid) or "")
         attrs = ["uid", "mail", "cn", "displayName", "givenName", "sn", self.s.ldap_avatar_attr]
         with self._session(False) as c:
             c.search(self.s.ldap_user_base, f"(&(objectClass=inetOrgPerson)(|(uid={q})(mail={q})))",
@@ -234,7 +238,7 @@ class LdapClient:
         link is withheld, never sent to an account that may already have one.
         The hash itself is never requested.
         """
-        q = escape_filter_chars(uid)
+        q = escape_filter_chars(clean_uid(uid) or "")
         with self._session(False) as c:
             c.search(self.s.ldap_user_base,
                      f"(&(objectClass=inetOrgPerson)(|(uid={q})(mail={q}))(!(userPassword=*)))",
@@ -265,7 +269,7 @@ class LdapClient:
         attrs = ["uid", "mail", "cn", "displayName", "givenName", "sn", self.s.ldap_avatar_attr]
         out: dict[str, LdapUser] = {}
         for i in range(0, len(uids), chunk):
-            clauses = "".join(f"(uid={escape_filter_chars(u)})" for u in uids[i:i + chunk])
+            clauses = "".join(f"(uid={escape_filter_chars(clean_uid(u))})" for u in uids[i:i + chunk])
             conn.search(self.s.ldap_user_base, f"(&(objectClass=inetOrgPerson)(|{clauses}))",
                         search_scope=SUBTREE, attributes=attrs)
             for e in conn.entries:
@@ -274,6 +278,7 @@ class LdapClient:
         return out
 
     def create_user(self, uid: str, email: str, display_name: str) -> None:
+        uid = clean_uid(uid)
         parts = (display_name or "").split()
         sn = parts[-1] if parts else uid
         attrs = {"cn": display_name or uid, "sn": sn, "uid": uid, "mail": email}
@@ -416,7 +421,8 @@ def _escape_dn(v: str) -> str:
     of the value. NOTE: escaping makes the DN well-formed, but it does NOT make
     `uid=bob\\ ` a different entry from `uid=bob` — the directory's uid matching
     rule ignores insignificant spaces (measured on the dev OpenLDAP, 2026-12-30).
-    Refusing edge-whitespace uids is a boundary decision; see TESTING_REPORT.md."""
+    So uids are clean_uid()'d before they reach here (decision 2, 2026-12-30);
+    the escaping stays for every other value and as the RFC 4514 guarantee."""
     v = v or ""
     out = []
     last = len(v) - 1

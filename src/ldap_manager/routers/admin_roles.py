@@ -30,7 +30,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from .. import tenant_access
 from ..deps import Services, require_tenant_admin, services
 from ..identity import Identity
-from ..schemas import MemberAdd, RoleCreate, RoleOut
+from ..schemas import MemberAdd, RoleCreate, RoleOut, Uid
 
 log = logging.getLogger("ldap_manager.roles")
 router = APIRouter(prefix="/v1/admin/roles")
@@ -168,7 +168,7 @@ def add_member(role: str, body: MemberAdd, svc: Services = Depends(services), id
 
 
 @router.delete("/{role}/members/{uid}", status_code=204)
-def remove_member(role: str, uid: str, svc: Services = Depends(services), ident: Identity = Depends(require_tenant_admin)):
+def remove_member(role: str, uid: Uid, svc: Services = Depends(services), ident: Identity = Depends(require_tenant_admin)):
     # The members here are the svc-* worker accounts; dropping one takes that
     # worker's rights away exactly as deleting the role takes all four.
     reject_system_roles([role], "modified")

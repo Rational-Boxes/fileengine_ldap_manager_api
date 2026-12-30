@@ -16,9 +16,29 @@
 """Request/response models for the API (SPECIFICATION.md §7)."""
 from __future__ import annotations
 
-from typing import Optional
+from typing import Annotated, Optional
 
-from pydantic import BaseModel, EmailStr, Field, field_validator
+from pydantic import AfterValidator, BaseModel, EmailStr, Field, field_validator
+
+from .identity import clean_uid
+from .tenant_access import valid_tenant_name
+
+
+# --- names taken from a request -------------------------------------------------
+def _request_tenant(v: str) -> str:
+    """Decision 1 (2026-12-30): a tenant named in a request body must fully match
+    ``[a-z0-9_]+`` after lower-casing, or the request is refused (422). It is never
+    passed through."""
+    name = valid_tenant_name(v)
+    if not name:
+        raise ValueError("tenant must match [a-z0-9_]+")
+    return name
+
+
+# A uid from a request, edge whitespace removed (decision 2).
+Uid = Annotated[str, AfterValidator(clean_uid)]
+# A tenant from a request, validated and lower-cased (decision 1).
+RequestTenant = Annotated[str, AfterValidator(_request_tenant)]
 
 
 # --- roles ---
@@ -27,7 +47,7 @@ class RoleCreate(BaseModel):
 
 
 class MemberAdd(BaseModel):
-    uid: str
+    uid: Uid
 
 
 class RoleOut(BaseModel):

@@ -168,24 +168,54 @@ to LDAP.
 
 ### Decisions needed
 
-- **Edge-whitespace uids still resolve to the trimmed entry.** Measured on the dev
-  OpenLDAP: `uid=<real uid>\ ,ou=users,...` (escaped, per RFC 4514) and
-  `uid=\ <real uid>,...` both return the real entry, because the uid attribute's
-  matching rule ignores insignificant spaces. So escaping makes the DN well-formed
-  but does not separate `bob ` from `bob`. Options: (a) refuse (400) any
-  caller-supplied uid whose `strip()` differs, at the routes that turn one into a DN;
-  (b) strip it silently; (c) leave it (no cross-tenant route has been shown). 
-  Recommendation: (a), since every route still scopes by tenant membership and a
-  refusal changes no valid input.
+(None open. The edge-whitespace uid question was settled by decision 2; see
+"Resolved by decision" below.)
 
 ### Still open
 
-- DN values with OTHER edge whitespace (tab, newline, ...) still do not round-trip:
-  RFC 4514 needs a hex pair there and `_unescape_dn` does not decode hex pairs. The
-  DN round-trip fuzz excludes only that class.
+- DN values with OTHER edge whitespace (tab, newline, ...) still do not round-trip
+  for a *tenant or role* value: RFC 4514 needs a hex pair there and `_unescape_dn`
+  does not decode hex pairs. For a uid this no longer arises (decision 2 strips it;
+  the uid round-trip fuzz now covers every kind of edge whitespace). A request
+  tenant cannot carry whitespace at all any more (decision 1).
 - `secrets.compare_digest(x_internal_auth, secret)` (internal-secret guards in
   `routers/twofa.py`, `user_suspend.py`, `tenant_onboarding.py`) and the plain-PKCE
   `compare_digest(verifier, challenge)` raise `TypeError` on a non-ASCII str: a 500
   instead of a 403/400. Not pinned, not fixed here (internal callers / OAuth).
 - TOTP before one period and the dev XFF trust (above) are unchanged.
 - HS256 signatures are accepted in a non-canonical base64url spelling (see above).
+
+## Resolved by decision (2026-12-30)
+
+| item | decision | fix |
+|---|---|---|
+| edge-whitespace uids resolve to the trimmed entry (was "Decisions needed") | 2: strip leading/trailing whitespace from a uid before it is used | `identity.clean_uid` (`str.strip()`, RFC 4514 escaping unchanged) applied: in `Identity.__post_init__` (the caller's uid from a token); in `schemas.Uid`, used for every uid in a request body (`MemberAdd`, the internal 2FA bodies) and path (`/v1/admin/users/{uid}`, `/reinvite`, `/profile`, `/roles`, `DELETE /v1/admin/roles/{role}/members/{uid}`); in `LdapClient.user_dn` (every DN, so membership filters and adds/removes), `get_user`, `find_users`, `is_pending_invite`, `_fetch_users` and the `uid` attribute `create_user` writes; in the store keys (`tokens.TokenStore` uid index, issued uid and OTP code key; `twofa.TwoFactorStore`; `service_cred.ServiceCredentialStore`). The 2FA rate bucket already stripped. `bob `, ` bob` and `\tbob\n` are now `bob` everywhere |
+| tenant names from a request | 1: valid only if it fully matches `[a-z0-9_]+` after lower-casing; never passed through | `tenant_access.valid_tenant_name` (the block shared verbatim with share_service/discussion). `deps.require_identity`: an explicit `X-Tenant` outside the rule is **400** `invalid X-Tenant` (an absent/empty header still means the token's tenant); a case variant is lower-cased. `schemas.RequestTenant` for every tenant body field (internal 2FA `required`/`verify`/`email-challenge`/`enroll-begin`/`enroll-complete`, `/internal/users/suspend`, share OTP `challenge`/`verify`, service-cred `verify`/`status`, `/internal/webdav/session-ttl`): **422**. `POST /internal/tenants/{tenant}/welcome`: **404** `no such tenant`. The suspend body keeps its existing edge-whitespace trim before the rule. Tenants from server-side state (OAuth codes, the client registry, a signed token's own `tenant` claim) are not request input and are unchanged |
+
+Tests: `tests/test_request_names.py` (new): the rule against an oracle (incl.
+KELVIN SIGN, fullwidth, `acme\n`, NUL, wrong types) and fuzzed; every LDAP client
+call builds the same DN/filter/attributes for `bob` and its edge-whitespace
+spellings; the store keys; the 2FA, service-cred, X-Tenant and welcome routes
+(refusal codes, nothing looked up or audited on refusal, case variants
+lower-cased, one 2FA bucket for every spelling); a fuzz of internal body
+tenants. `test_fuzz_ldap_escaping.py`: the uid DN round-trip fuzz now adds edge
+whitespace of every kind and expects `uid.strip()` (the exclusion of tab/newline
+for uids is gone); the edge-space uid test asserts the stripped DN.
+
+Mutants M34-M44 (X-Tenant, body and path tenant pass-through; `match` for
+`fullmatch`; no ASCII check; no lower-casing; `clean_uid` a no-op; `user_dn`,
+`get_user`, request `Uid` and the OTP code key not stripped).
+
+### Deploy notes (decisions 1 and 2)
+
+- `X-Tenant` values outside `[a-z0-9_]+` (after lower-casing) now get **400** on
+  every bearer route instead of being passed to the verifier; internal callers
+  (http_bridge, webdav_bridge, mcp, share, audit-rules) sending a tenant body field
+  outside the rule now get **422**, and the welcome route **404**. A tenant with a
+  hyphen, dot or space was never a valid console tenant id; check that no caller
+  sends a display name or a `<tenant>-<iface>` host label as the tenant.
+- A case-variant tenant (`ACME`) is now accepted as `acme` on the service-cred
+  verify/status routes, where it used to be a 401 (no row).
+- Uid edge whitespace is stripped: a `user_2fa`, `service_credential` or Redis
+  token/code row whose key had edge whitespace (none expected: every writer took
+  the uid from LDAP or a token) would no longer be found. No env key changed.

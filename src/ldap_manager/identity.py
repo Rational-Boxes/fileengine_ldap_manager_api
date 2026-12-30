@@ -19,6 +19,16 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 
+def clean_uid(uid):
+    """A uid with its leading and trailing whitespace removed (decision 2,
+    2026-12-30). The directory's uid/mail matching ignores insignificant edge
+    spaces, so ``bob `` and `` bob`` ARE ``bob`` there; every DN, filter, rate
+    bucket and store key built from a uid uses this form, so they agree with
+    the directory instead of being separate keys for one account. A non-str is
+    returned unchanged (validation elsewhere refuses it)."""
+    return uid.strip() if isinstance(uid, str) else uid
+
+
 @dataclass
 class Identity:
     """Who is calling, as resolved by the http_bridge introspection endpoint.
@@ -31,3 +41,6 @@ class Identity:
     tenant: str
     roles: list[str] = field(default_factory=list)
     authenticated: bool = True
+
+    def __post_init__(self) -> None:
+        self.user = clean_uid(self.user)

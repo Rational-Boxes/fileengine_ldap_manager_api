@@ -37,6 +37,7 @@ from .. import twofa
 from ..deps import Services, require_identity, require_tenant_admin, services
 from ..identity import Identity
 from ..netutil import client_ip
+from ..schemas import RequestTenant, Uid
 from ..templates import TWO_FA_EMAIL
 
 router = APIRouter()
@@ -161,13 +162,13 @@ def require_internal(svc: Services = Depends(services),
 
 
 class UserTenantIn(BaseModel):
-    uid: str
-    tenant: str
+    uid: Uid
+    tenant: RequestTenant
 
 
 class VerifyIn(BaseModel):
-    uid: str
-    tenant: str
+    uid: Uid
+    tenant: RequestTenant
     method: str
     code: str
 
@@ -245,8 +246,8 @@ def internal_email_challenge(body: UserTenantIn, svc: Services = Depends(service
 
 
 class EnrollCompleteIn(BaseModel):
-    uid: str
-    tenant: str
+    uid: Uid
+    tenant: RequestTenant
     code: str
 
 
