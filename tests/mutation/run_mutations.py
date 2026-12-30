@@ -92,7 +92,7 @@ CASES = [
          ["tests/test_jwt_verify.py", "tests/test_fuzz_tokens_and_codes.py"],
          "signature compared on a prefix only"),
     Case("M09", SRC + "jwt_verify.py",
-         "if time.time() > float(exp) + leeway:", "if time.time() > float(exp) + leeway + 3600:",
+         "time.time() > exp_f + leeway:", "time.time() > exp_f + leeway + 3600:",
          ["tests/test_jwt_verify.py", "tests/test_fuzz_tokens_and_codes.py"],
          "an hour of silent expiry leeway"),
     Case("M10", SRC + "twofa.py",
@@ -109,7 +109,7 @@ CASES = [
          "rate limit admits limit+1 (off-by-one)"),
     Case("M13", SRC + "routers/twofa.py",
          '''    if not (svc.tokens.rate_ok(f"2fa:ip:{ip}", s.mfa_rate_per_ip, s.mfa_rate_window_s)
-            and svc.tokens.rate_ok(f"2fa:uid:{body.uid}", s.mfa_rate_per_ip, s.mfa_rate_window_s)):
+            and svc.tokens.rate_ok(_uid_bucket(body.uid), s.mfa_rate_per_ip, s.mfa_rate_window_s)):
         raise HTTPException(status_code=429, detail="too many attempts")
     method = body.method.lower()''',
          '''    if not (svc.tokens.rate_ok(f"2fa:ip:{ip}", s.mfa_rate_per_ip, s.mfa_rate_window_s)):
@@ -142,7 +142,7 @@ CASES = [
          ["tests/test_webdav_policy.py", "tests/test_fuzz_tokens_and_codes.py"],
          "TTL clamp loses its floor"),
     Case("M18", SRC + "ldap_client.py",
-         r'''if ch in ',+"\\<>;=' or ch == "\x00":''', r'''if ch in '+"\\<>;=' or ch == "\x00":''',
+         r'''if (ch in ',+"\\<>;=' or ch == "\x00"''', r'''if (ch in '+"\\<>;=' or ch == "\x00"''',
          ["tests/test_ldap_client.py", "tests/test_fuzz_ldap_escaping.py"],
          "DN escape forgets ',' (RDN injection)"),
     Case("M19", SRC + "twofa.py",
