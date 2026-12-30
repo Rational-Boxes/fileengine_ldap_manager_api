@@ -107,3 +107,43 @@ def test_no_redis_is_safe_defaults():
     assert s.rate_ok("b", 1, 60) is True        # allow
     s.revoke_all_for("x")                        # no-op, no error
     assert s.consume(INVITE, "whatever") is None
+
+
+# ---- short codes (email 2FA): the real TokenStore had no direct test; the
+# routers' tests use in-memory doubles, so a code that stopped being single-use
+# survived the whole suite (mutation M23). ----
+
+def test_issued_code_is_single_use():
+    s = _store()
+    s.issue_code("2fa_email", "ann@x", "123456", 300)
+    assert s.consume_code("2fa_email", "ann@x", "123456") is True
+    assert s.consume_code("2fa_email", "ann@x", "123456") is False
+
+
+def test_a_wrong_code_does_not_burn_the_right_one():
+    s = _store()
+    s.issue_code("2fa_email", "ann@x", "123456", 300)
+    assert s.consume_code("2fa_email", "ann@x", "654321") is False
+    assert s.consume_code("2fa_email", "ann@x", "") is False
+    assert s.consume_code("2fa_email", "ann@x", "123456") is True
+
+
+def test_codes_are_scoped_by_kind_and_uid():
+    s = _store()
+    s.issue_code("2fa_email", "ann@x", "123456", 300)
+    assert s.consume_code("2fa_email", "bob@x", "123456") is False
+    assert s.consume_code("share_otp", "ann@x", "123456") is False
+
+
+def test_a_new_challenge_replaces_the_previous_code():
+    s = _store()
+    s.issue_code("2fa_email", "ann@x", "111111", 300)
+    s.issue_code("2fa_email", "ann@x", "222222", 300)
+    assert s.consume_code("2fa_email", "ann@x", "111111") is False
+    assert s.consume_code("2fa_email", "ann@x", "222222") is True
+
+
+def test_the_code_is_stored_hashed_not_in_clear():
+    s = _store()
+    s.issue_code("2fa_email", "ann@x", "123456", 300)
+    assert "123456" not in s._r.kv.values()

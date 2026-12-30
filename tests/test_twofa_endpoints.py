@@ -43,10 +43,26 @@ from ldap_manager.config import load_settings
 # The app loads .env on import of settings; pull the same values for the test.
 _settings = load_settings()
 
-pytestmark = pytest.mark.skipif(
-    not (_settings.database_url and _settings.jwt_secret and _settings.redis_url),
-    reason="live DATABASE_URL + REDIS_URL + FILEENGINE_JWT_SECRET required",
-)
+def _skip_reason() -> str:
+    """Truthful gate. The old one only checked that the URLs were SET (the repo
+    .env always sets them), so with Postgres down all six tests ERRORED in setup
+    with a connection traceback instead of saying what they need."""
+    if not (_settings.database_url and _settings.jwt_secret and _settings.redis_url):
+        return "live DATABASE_URL + REDIS_URL + FILEENGINE_JWT_SECRET required"
+    try:
+        import psycopg
+        psycopg.connect(_settings.database_url, connect_timeout=2).close()
+    except Exception as e:
+        return f"Postgres at DATABASE_URL unreachable ({e.__class__.__name__})"
+    try:
+        import redis
+        redis.from_url(_settings.redis_url, socket_connect_timeout=2).ping()
+    except Exception as e:
+        return f"Redis at REDIS_URL unreachable ({e.__class__.__name__})"
+    return ""
+
+
+pytestmark = pytest.mark.skipif(bool(_skip_reason()), reason=_skip_reason() or "n/a")
 
 TENANT = "acme"
 UID = "james@example.com"

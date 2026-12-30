@@ -126,9 +126,11 @@ def test_no_send_site_passes_a_raw_subject():
 
     routers = pathlib.Path(email_mod.__file__).parent / "routers"
     offenders = []
+    scanned = 0
     for path in routers.glob("*.py"):
         src = path.read_text()
         for m in re.finditer(r"mailer\.send\(([^)]*)", src, re.S):
+            scanned += 1
             args = m.group(1)
             # Second argument is the subject. Either rendered inline, or a local
             # that was rendered just above (twofa.py builds `subject` first).
@@ -139,4 +141,7 @@ def test_no_send_site_passes_a_raw_subject():
             if "render_subject(" in args or re.fullmatch(r"subject", subject_arg):
                 continue
             offenders.append(f"{path.name}: {subject_arg}")
+    # Without this the scan is vacuous: a rename of `mailer.send` (or a moved
+    # routers/ directory) leaves zero matches and the test passes forever.
+    assert scanned >= 4, f"only {scanned} mailer.send( call sites found; is the scan still looking at the right code?"
     assert not offenders, f"subject passed unrendered: {offenders}"
