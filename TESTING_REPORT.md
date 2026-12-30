@@ -206,6 +206,14 @@ Mutants M34-M44 (X-Tenant, body and path tenant pass-through; `match` for
 `fullmatch`; no ASCII check; no lower-casing; `clean_uid` a no-op; `user_dn`,
 `get_user`, request `Uid` and the OTP code key not stripped).
 
+Results: offline 743 passed, 12 skipped (`test_oauth_e2e.py`); with `DATABASE_URL`
++ `REDIS_URL` exported from `.env` (Postgres :5434, Redis :6379): **755 passed, 0
+skipped**. Fuzz at FUZZ_ITERATIONS=1000, seeds 1 and 7 (fuzz, 2FA unit and
+`test_request_names.py`): green. Mutation harness: **44/44 killed**. Read-only
+check against the dev OpenLDAP (:1389): `get_user` / `user_tenants` for
+`testuser@...`, ` testuser@... ` and `\ttestuser@...` all return the same entry and
+tenants. Nothing was written to LDAP.
+
 ### Deploy notes (decisions 1 and 2)
 
 - `X-Tenant` values outside `[a-z0-9_]+` (after lower-casing) now get **400** on
