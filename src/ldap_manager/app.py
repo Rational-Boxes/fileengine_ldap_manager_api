@@ -22,6 +22,7 @@ from __future__ import annotations
 import threading
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from .audit import AuditEmitter
@@ -93,6 +94,38 @@ def _install_monitoring_allowlist(app: FastAPI) -> None:
         return await call_next(request)
 
 
+def _json_safe(v):
+    if isinstance(v, str):
+        return v.encode("utf-8", "backslashreplace").decode("utf-8")
+    if isinstance(v, bool) or v is None or isinstance(v, int):
+        return v
+    if isinstance(v, (list, tuple)):
+        return [_json_safe(x) for x in v]
+    return _json_safe(repr(v)[:200])
+
+
+def _json_safe_error(err: dict) -> dict:
+    out = {"type": _json_safe(err.get("type", "")),
+           "loc": _json_safe(list(err.get("loc", ()))),
+           "msg": _json_safe(err.get("msg", ""))}
+    if err.get("ctx"):
+        out["ctx"] = {_json_safe(str(k)): _json_safe(repr(x)[:200])
+                      for k, x in err["ctx"].items()}
+    return out
+
+
+async def _validation_error(_req: Request, exc: RequestValidationError):
+    # FastAPI's default 422 echoes each error's `input` (and `ctx`); a lone
+    # surrogate or a NaN/Infinity literal there made the 422 a 500 while the
+    # response was encoded. Same envelope and type/loc/msg, input not echoed.
+    return JSONResponse(status_code=422,
+                        content={"detail": [_json_safe_error(e) for e in exc.errors()]})
+
+
+def install_validation_handler(app: FastAPI) -> None:
+    app.add_exception_handler(RequestValidationError, _validation_error)
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or load_settings()
     app = FastAPI(
@@ -127,6 +160,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                   # for a policy reason we cannot fix by retrying.
                   "strongerAuthRequired": 500,
                   "unwillingToPerform": 500}
+
+    install_validation_handler(app)
 
     @app.exception_handler(MasterUnavailable)
     async def _master_down(_req: Request, exc: MasterUnavailable):

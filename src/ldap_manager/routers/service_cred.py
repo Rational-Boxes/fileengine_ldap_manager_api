@@ -38,6 +38,7 @@ from pydantic import BaseModel
 from .. import service_cred as sc
 from ..deps import Services, require_identity, require_tenant_admin, services
 from ..identity import Identity
+from ..schemas import RequestTenant
 
 router = APIRouter()
 
@@ -131,7 +132,7 @@ def require_internal(svc: Services = Depends(services),
 class VerifyIn(BaseModel):
     key_id: str
     secret: str
-    tenant: str
+    tenant: RequestTenant
     scope: str                      # "webdav" | "mcp" | "bcf" | "api"
     source_ip: str | None = None    # for the optional per-key IP allowlist (§16.5)
 
@@ -154,7 +155,7 @@ def internal_verify(body: VerifyIn, svc: Services = Depends(services),
 
 class StatusIn(BaseModel):
     key_id: str
-    tenant: str
+    tenant: RequestTenant
     scope: str
     source_ip: str | None = None
 
@@ -204,7 +205,7 @@ def put_session_ttl(body: SessionTtlIn, svc: Services = Depends(services),
 
 
 class TenantIn(BaseModel):
-    tenant: str
+    tenant: RequestTenant
 
 
 @router.post("/internal/webdav/session-ttl")

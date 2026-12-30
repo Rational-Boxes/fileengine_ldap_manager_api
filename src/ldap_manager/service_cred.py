@@ -37,6 +37,8 @@ import threading
 from dataclasses import dataclass
 from typing import Optional
 
+from .identity import clean_uid
+
 try:  # optional at import time so unit tests / no-DB deployments still load
     import psycopg  # type: ignore
 except Exception:  # pragma: no cover
@@ -155,6 +157,7 @@ class ServiceCredentialStore:
     # ------------------------------ self-service ----------------------------
 
     def count_for(self, uid: str) -> int:
+        uid = clean_uid(uid)
         with self._connect() as conn, conn.cursor() as cur:
             cur.execute("SELECT count(*) FROM service_credential WHERE uid=%s", (uid,))
             return int(cur.fetchone()[0])
@@ -163,6 +166,7 @@ class ServiceCredentialStore:
                expires_at=None, allowed_cidrs: Optional[list[str]] = None) -> tuple[str, str]:
         """Mint a credential; returns ``(key_id, secret)`` — the secret is shown
         once and never stored in recoverable form."""
+        uid = clean_uid(uid)
         key_id = generate_key_id()
         secret = generate_secret()
         blob = hash_secret(self.s.service_cred_pepper, secret)
@@ -177,6 +181,7 @@ class ServiceCredentialStore:
         return key_id, secret
 
     def list_for(self, uid: str) -> list[CredentialMeta]:
+        uid = clean_uid(uid)
         with self._connect() as conn, conn.cursor() as cur:
             cur.execute(
                 "SELECT key_id, label, scopes, allowed_cidrs, created_at, last_used_at, expires_at "
@@ -189,6 +194,7 @@ class ServiceCredentialStore:
             expires_at=r[6].isoformat() if r[6] else None) for r in rows]
 
     def _owned(self, cur, key_id: str, uid: str):
+        uid = clean_uid(uid)
         cur.execute("SELECT tenant, scopes, allowed_cidrs, expires_at "
                     "FROM service_credential WHERE key_id=%s AND uid=%s", (key_id, uid))
         return cur.fetchone()
@@ -198,6 +204,7 @@ class ServiceCredentialStore:
         issues a fresh key_id (and drops the old) instead of rotating in place. The
         old secret stops working immediately. Returns ``(key_id, secret)`` or None
         if the caller doesn't own ``key_id``."""
+        uid = clean_uid(uid)
         secret = generate_secret()
         blob = hash_secret(self.s.service_cred_pepper, secret)
         with self._connect() as conn, conn.cursor() as cur:
@@ -228,6 +235,7 @@ class ServiceCredentialStore:
         (WebDAV/MCP/BCF/CMIS door keys) are tenant-bound — issued for, and verified
         against, a single tenant — so losing membership of a tenant must take its
         keys with it, while the same user's keys in other tenants are untouched."""
+        uid = clean_uid(uid)
         with self._connect() as conn, conn.cursor() as cur:
             cur.execute("DELETE FROM service_credential WHERE uid=%s AND tenant=%s",
                         (uid, tenant))
@@ -236,6 +244,7 @@ class ServiceCredentialStore:
         return int(deleted or 0)
 
     def revoke(self, *, key_id: str, uid: str) -> bool:
+        uid = clean_uid(uid)
         with self._connect() as conn, conn.cursor() as cur:
             cur.execute("DELETE FROM service_credential WHERE key_id=%s AND uid=%s", (key_id, uid))
             deleted = cur.rowcount

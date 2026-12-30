@@ -99,7 +99,7 @@ All targets run at 200 iterations by default. They passed under seeds 20261230, 
 | `…clamp_ttl_stays_in_bounds` | lo ≤ out ≤ hi, identity inside the range | ±2**63, 2**64, 10**30, 0, -1 | pass |
 | `test_twofa_internal_unit::test_fuzz_verify_body_is_answered_cleanly` (HTTP) | only 200/400/422; `ok` is true only for the real uid's window code via TOTP | wrong types, nested JSON, missing fields, 100k code, NUL, signs | pass (known-crash classes are excluded and pinned below) |
 
-## Product bugs found (each pinned by a strict xfail, none fixed here)
+## Product bugs found (were pinned by strict xfails; all fixed, see Resolved)
 
 | id | bug | pinned by |
 |---|---|---|
@@ -116,3 +116,114 @@ All targets run at 200 iterations by default. They passed under seeds 20261230, 
 - **uid rate-limit bucket is not normalised.** `2fa:uid:{uid}` is not normalised (case or whitespace). If the bridge ever forwards the typed spelling, `Ann@x` and `ann@x` would get separate buckets. This was not measured against the bridge.
 - **Dev XFF trust.** With `FILEENGINE_TRUSTED_PROXIES` unset, the first X-Forwarded-For hop is trusted, so the IP bucket can be rotated. The uid bucket (now tested) is what holds.
 - **Live suites.** Run `test_oauth_e2e.py` and `test_twofa_endpoints.py` once the :5434 Postgres and :6379 Redis are back. They were not run on this branch.
+
+## Resolved (fix/hardening-findings)
+
+2026-12-30. Every strict xfail is now an ordinary passing regression test (no xfail
+is left in the repo), and the fuzz exclusions for these classes are gone
+(`_known_crash` in `test_twofa_internal_unit.py`, the surrogate branch in
+`test_fuzz_roles_and_claims.py` now asserts 400/422, the DN round-trips no longer
+skip edge spaces or a leading `#`).
+
+| id | fix |
+|---|---|
+| B1 | `app.py`: `install_validation_handler` registers a `RequestValidationError` handler (installed by `create_app`) that returns the same `{"detail": [...]}` 422 with type/loc/msg and a repr-truncated `ctx`, never the `input`. Surrogates and NaN/Infinity literals are 422, not 500. |
+| B2 | `twofa.py` `totp_verify`: ASCII digits only (`isascii() and isdigit()`). |
+| B2b | `twofa.py` `hash_recovery_code`: a non-ASCII code (checked before `upper()`, since `'ß'.upper()=='SS'`) hashes to a NUL-prefixed digest that cannot equal a stored one, so it is a clean `{"ok": false}`. Also `tokens.py` `consume_code`: a non-ASCII email/share-OTP code is a miss (a lone surrogate made `_hash` raise — found by the un-excluded fuzz). |
+| B3 | `jwt_verify.py` `verify_hs256`: a non-ASCII token is refused (None -> 401) before any encode. |
+| B4 | `jwt_verify.py`: a non-finite `exp` (`Infinity`/`NaN`/`1e999`) is refused. |
+| gap: DN escaping | `ldap_client.py` `_escape_dn` escapes a leading space or `#` and a trailing space (RFC 4514 §2.4); `_split_dn`/`_tenant_from_role_dn` keep an escaped trailing space (`_strip_rdn`). See the measured caveat under Decisions needed. |
+| gap: uid bucket | `routers/twofa.py` `_uid_bucket`: the per-uid 2FA rate bucket is `strip().lower()` (surrogates backslash-escaped so the key always encodes), used by both verify and enroll-complete. |
+
+Mutants added: M25-M33; M09/M13/M18 re-pointed at the changed source text.
+**33/33 killed.**
+
+The fuzz oracle in `test_fuzz_verify_hs256_accepts_only_a_correctly_signed_token`
+compared the signature STRING and failed at `FUZZ_SEED=1` x1000: the 43rd base64url
+character of an HS256 signature carries two unused bits, so `...v0o` and `...v0p`
+decode to the same correct MAC. It now compares decoded bytes. Not a forgery.
+
+### Test counts after
+
+| | passed | failed | skipped |
+|---|---|---|---|
+| offline (`.env` loaded by `load_settings`, so `test_twofa_endpoints.py` runs live) | 634 | 0 | 12 (`test_oauth_e2e.py`, needs exported `DATABASE_URL` + `REDIS_URL`) |
+| with `DATABASE_URL` + `REDIS_URL` exported from `.env` (Postgres :5434, Redis :6379 db 3) | 646 | 0 | 0 |
+| fuzz + 2FA unit, `FUZZ_ITERATIONS=1000`, seeds 20261230 / 1 / 7 / 99 | 74 each | 0 | 0 |
+
+Live suites: `test_twofa_endpoints.py` (6) and `test_oauth_e2e.py` (12) passed. They
+clean up their own fixture uid (`james@example.com`, the suite's own) and the OAuth
+clients they create (`oauth_client` checked empty afterwards). A read-only check
+against the dev OpenLDAP (:1389) was used for the DN caveat below; nothing was written
+to LDAP.
+
+### Deploy notes
+
+- The per-uid 2FA bucket key changes from `2fa:uid:<as typed>` to
+  `2fa:uid:<strip+lower>`: buckets in flight at deploy time restart from zero (one
+  window, `MFA_RATE_WINDOW_S`). Different spellings of one uid now share a limit.
+- A uid/tenant/role value with a leading `#` now builds a valid escaped DN
+  (`noSuchObject`) instead of `invalidDNSyntax` (which surfaced as an LdapError).
+- No env key is newly required or refused.
+
+### Decisions needed
+
+(None open. The edge-whitespace uid question was settled by decision 2; see
+"Resolved by decision" below.)
+
+### Still open
+
+- DN values with OTHER edge whitespace (tab, newline, ...) still do not round-trip
+  for a *tenant or role* value: RFC 4514 needs a hex pair there and `_unescape_dn`
+  does not decode hex pairs. For a uid this no longer arises (decision 2 strips it;
+  the uid round-trip fuzz now covers every kind of edge whitespace). A request
+  tenant cannot carry whitespace at all any more (decision 1).
+- `secrets.compare_digest(x_internal_auth, secret)` (internal-secret guards in
+  `routers/twofa.py`, `user_suspend.py`, `tenant_onboarding.py`) and the plain-PKCE
+  `compare_digest(verifier, challenge)` raise `TypeError` on a non-ASCII str: a 500
+  instead of a 403/400. Not pinned, not fixed here (internal callers / OAuth).
+- TOTP before one period and the dev XFF trust (above) are unchanged.
+- HS256 signatures are accepted in a non-canonical base64url spelling (see above).
+
+## Resolved by decision (2026-12-30)
+
+| item | decision | fix |
+|---|---|---|
+| edge-whitespace uids resolve to the trimmed entry (was "Decisions needed") | 2: strip leading/trailing whitespace from a uid before it is used | `identity.clean_uid` (`str.strip()`, RFC 4514 escaping unchanged) applied: in `Identity.__post_init__` (the caller's uid from a token); in `schemas.Uid`, used for every uid in a request body (`MemberAdd`, the internal 2FA bodies) and path (`/v1/admin/users/{uid}`, `/reinvite`, `/profile`, `/roles`, `DELETE /v1/admin/roles/{role}/members/{uid}`); in `LdapClient.user_dn` (every DN, so membership filters and adds/removes), `get_user`, `find_users`, `is_pending_invite`, `_fetch_users` and the `uid` attribute `create_user` writes; in the store keys (`tokens.TokenStore` uid index, issued uid and OTP code key; `twofa.TwoFactorStore`; `service_cred.ServiceCredentialStore`). The 2FA rate bucket already stripped. `bob `, ` bob` and `\tbob\n` are now `bob` everywhere |
+| tenant names from a request | 1: valid only if it fully matches `[a-z0-9_]+` after lower-casing; never passed through | `tenant_access.valid_tenant_name` (the block shared verbatim with share_service/discussion). `deps.require_identity`: an explicit `X-Tenant` outside the rule is **400** `invalid X-Tenant` (an absent/empty header still means the token's tenant); a case variant is lower-cased. `schemas.RequestTenant` for every tenant body field (internal 2FA `required`/`verify`/`email-challenge`/`enroll-begin`/`enroll-complete`, `/internal/users/suspend`, share OTP `challenge`/`verify`, service-cred `verify`/`status`, `/internal/webdav/session-ttl`): **422**. `POST /internal/tenants/{tenant}/welcome`: **404** `no such tenant`. The suspend body keeps its existing edge-whitespace trim before the rule. Tenants from server-side state (OAuth codes, the client registry, a signed token's own `tenant` claim) are not request input and are unchanged |
+
+Tests: `tests/test_request_names.py` (new): the rule against an oracle (incl.
+KELVIN SIGN, fullwidth, `acme\n`, NUL, wrong types) and fuzzed; every LDAP client
+call builds the same DN/filter/attributes for `bob` and its edge-whitespace
+spellings; the store keys; the 2FA, service-cred, X-Tenant and welcome routes
+(refusal codes, nothing looked up or audited on refusal, case variants
+lower-cased, one 2FA bucket for every spelling); a fuzz of internal body
+tenants. `test_fuzz_ldap_escaping.py`: the uid DN round-trip fuzz now adds edge
+whitespace of every kind and expects `uid.strip()` (the exclusion of tab/newline
+for uids is gone); the edge-space uid test asserts the stripped DN.
+
+Mutants M34-M44 (X-Tenant, body and path tenant pass-through; `match` for
+`fullmatch`; no ASCII check; no lower-casing; `clean_uid` a no-op; `user_dn`,
+`get_user`, request `Uid` and the OTP code key not stripped).
+
+Results: offline 743 passed, 12 skipped (`test_oauth_e2e.py`); with `DATABASE_URL`
++ `REDIS_URL` exported from `.env` (Postgres :5434, Redis :6379): **755 passed, 0
+skipped**. Fuzz at FUZZ_ITERATIONS=1000, seeds 1 and 7 (fuzz, 2FA unit and
+`test_request_names.py`): green. Mutation harness: **44/44 killed**. Read-only
+check against the dev OpenLDAP (:1389): `get_user` / `user_tenants` for
+`testuser@...`, ` testuser@... ` and `\ttestuser@...` all return the same entry and
+tenants. Nothing was written to LDAP.
+
+### Deploy notes (decisions 1 and 2)
+
+- `X-Tenant` values outside `[a-z0-9_]+` (after lower-casing) now get **400** on
+  every bearer route instead of being passed to the verifier; internal callers
+  (http_bridge, webdav_bridge, mcp, share, audit-rules) sending a tenant body field
+  outside the rule now get **422**, and the welcome route **404**. A tenant with a
+  hyphen, dot or space was never a valid console tenant id; check that no caller
+  sends a display name or a `<tenant>-<iface>` host label as the tenant.
+- A case-variant tenant (`ACME`) is now accepted as `acme` on the service-cred
+  verify/status routes, where it used to be a 401 (no row).
+- Uid edge whitespace is stripped: a `user_2fa`, `service_credential` or Redis
+  token/code row whose key had edge whitespace (none expected: every writer took
+  the uid from LDAP or a token) would no longer be found. No env key changed.

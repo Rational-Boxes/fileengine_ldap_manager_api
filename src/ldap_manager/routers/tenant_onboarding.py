@@ -42,6 +42,7 @@ from pydantic import BaseModel
 from .. import email as email_mod
 from .. import tokens as tok
 from ..deps import Services, services
+from ..tenant_access import valid_tenant_name
 from ..templates import DEFAULTS, TENANT_WELCOME
 
 log = logging.getLogger("ldap_manager.tenant_onboarding")
@@ -68,6 +69,11 @@ class WelcomeIn(BaseModel):
 @router.post("/internal/tenants/{tenant}/welcome")
 def welcome(tenant: str, body: WelcomeIn, svc: Services = Depends(services),
             _: None = Depends(require_internal)) -> dict:
+    # Decision 1: a tenant in the path must be a valid tenant name; anything
+    # else names no tenant (404), and is never passed into the mail or audit.
+    tenant = valid_tenant_name(tenant)
+    if not tenant:
+        raise HTTPException(status_code=404, detail="no such tenant")
     s = svc.settings
     # Each missing piece is a refusal that says which, not a 200 with nothing sent.
     if not (svc.mailer.enabled and svc.tokens.enabled and s.reset_link_base):

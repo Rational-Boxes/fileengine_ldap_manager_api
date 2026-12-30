@@ -52,6 +52,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, field_validator
 
 from ..deps import Services, services
+from ..schemas import RequestTenant
 from ..tenant_access import is_service_principal
 from ..user_revocation import RevocationUnavailable
 from .admin_roles import ADMINS
@@ -77,11 +78,18 @@ def require_suspend_internal(svc: Services = Depends(services),
 
 class SuspendIn(BaseModel):
     uid: str
-    tenant: str
+    tenant: RequestTenant
     reason: str = ""
     incident_id: str | None = None
 
-    @field_validator("uid", "tenant")
+    @field_validator("tenant", mode="before")
+    @classmethod
+    def _strip_tenant(cls, v):
+        # Edge whitespace was always trimmed here; the tenant-name rule
+        # (RequestTenant) then applies to what is left.
+        return v.strip() if isinstance(v, str) else v
+
+    @field_validator("uid")
     @classmethod
     def _not_blank(cls, v: str) -> str:
         v = (v or "").strip()

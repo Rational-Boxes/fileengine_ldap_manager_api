@@ -147,3 +147,14 @@ def test_the_code_is_stored_hashed_not_in_clear():
     s = _store()
     s.issue_code("2fa_email", "ann@x", "123456", 300)
     assert "123456" not in s._r.kv.values()
+
+
+def test_a_non_ascii_or_unencodable_code_is_a_clean_miss_and_keeps_the_real_one():
+    """Issued codes are ASCII digits. A lone surrogate made _hash's utf-8 encode
+    raise (a 500 from /internal/2fa/verify, method email); Arabic-Indic digits must
+    simply not match."""
+    s = _store()
+    s.issue_code("2fa_email", "ann@x", "123456", 300)
+    for bad in ["١٢٣٤٥٦", "\ud800", "１２３４５６"]:
+        assert s.consume_code("2fa_email", "ann@x", bad) is False
+    assert s.consume_code("2fa_email", "ann@x", "123456") is True

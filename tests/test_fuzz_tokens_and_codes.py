@@ -19,7 +19,8 @@ TOTP and recovery codes, the password policy and the TTL clamp.
 Properties, not just "did not throw": a token verifies only when its signature
 is right AND it is unexpired; a TOTP code verifies only when it is one of the
 three window codes; the policy's length verdicts are exact at both bounds.
-Known crash classes are pinned as strict xfails at the bottom.
+The crash classes found here (B2-B4 in TESTING_REPORT.md) are fixed; their pins at
+the bottom are now ordinary regression tests.
 """
 from __future__ import annotations
 
@@ -74,7 +75,7 @@ def _random_token(r) -> str:
     if roll < 0.5:
         return r.choice(["", ".", "..", "...", "a.b.c", "a.b", "a.b.c.d", "=.=.=",
                          "." * 10_000, "A" * 100_000 + ".e30.x"])
-    # ASCII garbage with dots (the non-ASCII class is pinned below)
+    # ASCII garbage with dots (the non-ASCII class has its own tests below)
     return ".".join("".join(chr(r.randint(0x20, 0x7E)) for _ in range(r.randint(0, 30)))
                     for _ in range(r.randint(1, 4)))
 
@@ -88,8 +89,12 @@ def test_fuzz_verify_hs256_accepts_only_a_correctly_signed_token():
         assert got is None or isinstance(got, dict), t
         if got is not None:
             h, p, sig = tok.split(".")
-            want = _b64(hmac.new(KEY.encode(), f"{h}.{p}".encode(), hashlib.sha256).digest())
-            assert sig.rstrip("=") == want, t
+            want = hmac.new(KEY.encode(), f"{h}.{p}".encode(), hashlib.sha256).digest()
+            # Compare the DECODED signature: the 43rd base64url character carries 2
+            # unused bits, so a one-character flip there ("...v0o" -> "...v0p", seen at
+            # FUZZ_SEED=1 x1000) decodes to the same, correct MAC. Not a forgery; the
+            # non-canonical-encoding question is recorded in TESTING_REPORT.md.
+            assert base64.urlsafe_b64decode(sig + "=" * (-len(sig) % 4)) == want, t
             assert json.loads(base64.urlsafe_b64decode(h + "=" * (-len(h) % 4)))["alg"] == "HS256", t
 
 
@@ -130,18 +135,10 @@ def test_fuzz_expiry_is_enforced_for_every_exp_shape():
 
 
 @pytest.mark.parametrize("exp", ["Infinity", "NaN", "inf", "nan", "1e999"])
-@pytest.mark.xfail(strict=True, reason=(
-    "PRODUCT BUG (low: needs the signing secret): a non-finite exp - the strings "
-    "'Infinity'/'NaN'/'1e999' pass float() - makes a signed token never expire; "
-    "verify_hs256 should refuse a non-finite exp."))
 def test_a_non_finite_exp_is_refused(exp):
     assert verify_hs256(_mint({"sub": "a", "exp": exp}), KEY) is None
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "PRODUCT BUG: a bearer token with a non-ASCII character in its payload segment "
-    "raises UnicodeEncodeError out of verify_hs256 (the signing input is encoded "
-    "'ascii' outside the try), so the request is a 500, not a 401."))
 def test_a_non_ascii_bearer_is_a_401_not_a_500():
     s = Settings(jwt_secret=KEY)
     c = TestClient(create_app(s), raise_server_exceptions=False)
@@ -184,9 +181,6 @@ def test_fuzz_totp_verifies_only_the_window_codes():
 
 
 @pytest.mark.parametrize("code", ["١٢٣٤٥٦", "²" * 6, "１２３４５６"])
-@pytest.mark.xfail(strict=True, reason=(
-    "PRODUCT BUG: totp_verify lets non-ASCII digits through isdigit() and "
-    "hmac.compare_digest raises TypeError on non-ASCII str (500 at the door)."))
 def test_totp_verify_returns_false_for_non_ascii_digits(code):
     assert twofa.totp_verify(twofa.random_secret(), code) is False
 
@@ -205,9 +199,6 @@ def test_fuzz_recovery_hash_is_format_insensitive_and_distinct():
         assert seen.setdefault(h, raw) == raw, t
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "PRODUCT BUG: hash_recovery_code encodes 'ascii', so a non-ASCII recovery "
-    "code raises UnicodeEncodeError instead of simply not matching."))
 def test_recovery_hash_of_non_ascii_does_not_raise():
     assert len(twofa.hash_recovery_code("ÄBCDE-FGHJK")) == 64
 

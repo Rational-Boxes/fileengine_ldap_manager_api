@@ -37,6 +37,8 @@ from urllib.parse import quote, urlencode
 
 from cryptography.fernet import Fernet
 
+from .identity import clean_uid
+
 try:  # optional at import time so unit tests / no-DB deployments still load
     import psycopg  # type: ignore
 except Exception:  # pragma: no cover
@@ -75,7 +77,9 @@ def totp_verify(secret_b32: str, code: str, *, for_time: Optional[float] = None,
                 window: int = 1, period: int = TOTP_PERIOD, digits: int = TOTP_DIGITS) -> bool:
     """Constant-time verify, tolerating ±``window`` time-steps of clock skew."""
     code = (code or "").strip()
-    if not code.isdigit():
+    # ASCII digits only. str.isdigit() also accepts Arabic-Indic, fullwidth and
+    # superscript digits, which then made hmac.compare_digest raise TypeError (a 500).
+    if not (code.isascii() and code.isdigit()):
         return False
     now = time.time() if for_time is None else for_time
     counter = int(now // period)
@@ -113,6 +117,11 @@ def generate_recovery_codes(n: int = 10) -> list[str]:
 
 def hash_recovery_code(code: str) -> str:
     """Case/format-insensitive hash of a recovery code (stored, never the plaintext)."""
+    if not code.isascii():
+        # Never a match: issued codes are ASCII (_RECOVERY_ALPHABET), and stored
+        # hashes are of NUL-free ASCII, so this NUL-prefixed digest cannot equal one.
+        # Checked BEFORE upper(): 'ß'.upper() is 'SS'. Encoding 'ascii' here was a 500.
+        return hashlib.sha256(b"\x00" + code.encode("utf-8", "surrogatepass")).hexdigest()
     normalized = code.replace("-", "").replace(" ", "").upper()
     return hashlib.sha256(normalized.encode("ascii")).hexdigest()
 
@@ -220,6 +229,7 @@ class TwoFactorStore:
         return conn
 
     def status(self, uid: str) -> TwoFactorStatus:
+        uid = clean_uid(uid)
         with self._connect() as conn, conn.cursor() as cur:
             cur.execute("SELECT enabled, totp_secret, recovery_codes "
                         "FROM user_2fa WHERE uid=%s", (uid,))
@@ -234,6 +244,7 @@ class TwoFactorStore:
         return self.status(uid).enabled
 
     def set_pending_secret(self, uid: str, secret_b32: str) -> None:
+        uid = clean_uid(uid)
         blob = encrypt_secret(self.s.totp_secret_key, secret_b32)
         with self._connect() as conn, conn.cursor() as cur:
             cur.execute(
@@ -245,6 +256,7 @@ class TwoFactorStore:
             conn.commit()
 
     def get_secret(self, uid: str) -> Optional[str]:
+        uid = clean_uid(uid)
         with self._connect() as conn, conn.cursor() as cur:
             cur.execute("SELECT totp_secret FROM user_2fa WHERE uid=%s", (uid,))
             row = cur.fetchone()
@@ -253,6 +265,7 @@ class TwoFactorStore:
         return decrypt_secret(self.s.totp_secret_key, row[0])
 
     def enable(self, uid: str, recovery_hashes: list[str]) -> None:
+        uid = clean_uid(uid)
         codes = json.dumps([{"hash": h, "used_at": None} for h in recovery_hashes])
         with self._connect() as conn, conn.cursor() as cur:
             cur.execute("UPDATE user_2fa SET enabled=true, recovery_codes=%s, updated_at=now() "
@@ -260,12 +273,14 @@ class TwoFactorStore:
             conn.commit()
 
     def disable(self, uid: str) -> None:
+        uid = clean_uid(uid)
         with self._connect() as conn, conn.cursor() as cur:
             cur.execute("DELETE FROM user_2fa WHERE uid=%s", (uid,))
             conn.commit()
 
     def consume_recovery_code(self, uid: str, code: str) -> bool:
         """Single-use: mark a matching, unused recovery code as used. Atomic."""
+        uid = clean_uid(uid)
         h = hash_recovery_code(code)
         with self._connect() as conn, conn.cursor() as cur:
             cur.execute("SELECT recovery_codes FROM user_2fa "
