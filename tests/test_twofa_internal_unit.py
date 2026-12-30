@@ -31,6 +31,7 @@ from fastapi.testclient import TestClient
 
 import _fuzz
 from ldap_manager import twofa
+from ldap_manager.app import install_validation_handler
 from ldap_manager.deps import services
 from ldap_manager.routers import twofa as twofa_router
 
@@ -117,6 +118,7 @@ def env(monkeypatch):
     svc.twofa_policy = _Policy()
     svc.audit = _Audit()
     app = FastAPI()
+    install_validation_handler(app)     # what create_app installs: a JSON-safe 422
     app.include_router(twofa_router.router)
     app.dependency_overrides[services] = lambda: svc
     return TestClient(app, raise_server_exceptions=False), svc
@@ -219,6 +221,17 @@ def test_a_rate_limited_attempt_is_not_verified_even_with_the_right_code(env):
     assert r.status_code == 429
 
 
+def test_the_uid_bucket_is_normalised_across_case_and_whitespace(env):
+    """`Ann@x`, ` ann@x ` and `ann@x` are one account to the directory, so one bucket:
+    otherwise each spelling bought another `limit` guesses."""
+    c, svc = env
+    limit = svc.settings.mfa_rate_per_ip
+    spellings = [UID, UID.upper(), f" {UID} ", UID.title()]
+    codes = [_verify(c, _body("000000", uid=spellings[i % len(spellings)]),
+                     ip=f"10.0.6.{i}").status_code for i in range(limit + 1)]
+    assert codes == [200] * limit + [429]
+
+
 def test_enroll_complete_shares_the_uid_bucket(env):
     c, svc = env
     for i in range(svc.settings.mfa_rate_per_ip):
@@ -242,20 +255,6 @@ def _random_code(r):
     return _fuzz.hostile_str(r, 12)
 
 
-def _known_crash(body) -> bool:
-    """Inputs that hit the bugs pinned (strict xfail) below and in
-    test_fuzz_tokens_and_codes.py: a non-ASCII code reaching compare_digest /
-    .encode('ascii'), or an unencodable value echoed in a 422."""
-    code = body.get("code")
-    vals = [v for v in body.values()]
-    if any(isinstance(v, float) and (v != v or v in (float("inf"), float("-inf"))) for v in vals):
-        return True
-    if any(isinstance(v, str) and any(0xD800 <= ord(ch) <= 0xDFFF for ch in v) for v in vals):
-        return True
-    return isinstance(code, str) and not code.isascii() and (
-        body.get("method") == "recovery" or code.strip().isdigit())
-
-
 def test_fuzz_verify_body_is_answered_cleanly(env):
     c, svc = env
     svc.settings.mfa_rate_per_ip = 10 ** 9
@@ -268,8 +267,6 @@ def test_fuzz_verify_body_is_answered_cleanly(env):
                      tenant=r.choice(["acme", "strict", "", _fuzz.hostile_str(r, 10)]))
         if r.random() < 0.1:
             body.pop(r.choice(list(body)))
-        if _known_crash(body):
-            continue
         resp = _verify(c, body)
         t = _fuzz.tag(s, i, body) + f" -> {resp.status_code}"
         assert resp.status_code in (200, 400, 422), t
@@ -281,19 +278,12 @@ def test_fuzz_verify_body_is_answered_cleanly(env):
                     and body["code"].strip() in good, t
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "PRODUCT BUG: a TOTP code of non-ASCII digits (e.g. Arabic-Indic '١٢٣٤٥٦' or "
-    "superscripts) passes str.isdigit() and reaches hmac.compare_digest, which "
-    "raises TypeError -> HTTP 500 instead of {'ok': false}."))
 def test_non_ascii_digits_are_a_clean_denial(env):
     c, _ = env
     r = _verify(c, _body("١٢٣٤٥٦"))
     assert r.status_code == 200 and r.json() == {"ok": False}
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "PRODUCT BUG: a non-ASCII recovery code reaches hash_recovery_code's "
-    ".encode('ascii') -> UnicodeEncodeError -> HTTP 500 instead of {'ok': false}."))
 def test_non_ascii_recovery_code_is_a_clean_denial(env):
     c, _ = env
     r = _verify(c, _body("ÄBCDE-FGHJK", method="recovery"))

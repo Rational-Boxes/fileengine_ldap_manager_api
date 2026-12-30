@@ -128,11 +128,11 @@ def test_fuzz_dn_round_trip():
     base_parts = len(_split_dn(c.s.ldap_user_base))
     for i in range(N):
         uid = _fuzz.hostile_str(r)
-        # Known, recorded gap (TESTING_REPORT.md): _escape_dn does not escape a
-        # leading/trailing space or a leading '#' (RFC 4514 requires it), and
-        # _split_dn strips RDNs, so such a uid does not round-trip. Excluded here
-        # rather than asserted, because it is a hardening note, not a filter leak.
-        if uid != uid.strip() or uid.startswith("#"):
+        # A leading/trailing SPACE and a leading '#' are now escaped (RFC 4514) and
+        # round-trip. Other edge whitespace (tab, newline, ...) still does not: RFC
+        # 4514 needs a hex pair for those and _unescape_dn does not decode hex
+        # pairs (TESTING_REPORT.md, still open), so only that class is excluded.
+        if uid.strip() != uid.strip(" "):
             continue
         dn = c.user_dn(uid)
         t = _fuzz.tag(s, i, uid)
@@ -146,10 +146,29 @@ def test_fuzz_tenant_from_role_dn_round_trip():
     r, s = _fuzz.rng("tenant_dn_round_trip")
     for i in range(N):
         tenant = _fuzz.hostile_str(r, 20)
-        if not tenant or tenant != tenant.strip() or tenant.startswith("#"):
+        if not tenant or tenant.strip() != tenant.strip(" "):
             continue
         dn = c.role_dn(tenant, "editors")
         assert _tenant_from_role_dn(dn) == tenant, _fuzz.tag(s, i, tenant)
+
+
+@pytest.mark.parametrize("raw,escaped", [
+    ("bob ", "bob\\ "), (" bob", "\\ bob"), ("#bob", "\\#bob"), ("a#b", "a#b"),
+    ("a b", "a b"), (" ", "\\ "), ("  ", "\\ \\ "),
+])
+def test_escape_dn_follows_rfc4514_for_edge_spaces_and_a_leading_hash(raw, escaped):
+    """RFC 4514 §2.4: a leading space or '#' and a trailing space are escaped. Unescaped,
+    `uid=bob ,...` is normalised by the directory to `uid=bob` — bob's entry."""
+    assert _escape_dn(raw) == escaped
+
+
+@pytest.mark.parametrize("uid", ["bob ", " bob", "#bob", " ", "bob\\ ", "a, b "])
+def test_an_edge_space_uid_round_trips_through_a_dn(uid):
+    c, _ = _client()
+    dn = c.user_dn(uid)
+    assert len(_split_dn(dn)) == len(_split_dn(c.s.ldap_user_base)) + 1
+    assert _uid_from_dn(dn) == uid
+    assert c.user_dn(_uid_from_dn(dn)) == dn
 
 
 def test_escape_dn_escapes_every_rdn_separator():

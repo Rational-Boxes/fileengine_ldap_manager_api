@@ -126,7 +126,9 @@ class TokenStore:
     def consume_code(self, kind: str, uid: str, code: str) -> bool:
         """Single-use, constant-time verify of a code issued via ``issue_code``.
         A wrong code is not deleted (caller rate-limits retries within the TTL)."""
-        if self._r is None or not code:
+        # Issued codes are ASCII digits; anything else is a clean miss (a lone
+        # surrogate made _hash's utf-8 encode raise).
+        if self._r is None or not code or not code.isascii():
             return False
         key = self._code_key(kind, uid)
         stored = self._r.get(key)

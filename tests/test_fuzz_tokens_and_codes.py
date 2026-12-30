@@ -19,7 +19,8 @@ TOTP and recovery codes, the password policy and the TTL clamp.
 Properties, not just "did not throw": a token verifies only when its signature
 is right AND it is unexpired; a TOTP code verifies only when it is one of the
 three window codes; the policy's length verdicts are exact at both bounds.
-Known crash classes are pinned as strict xfails at the bottom.
+The crash classes found here (B2-B4 in TESTING_REPORT.md) are fixed; their pins at
+the bottom are now ordinary regression tests.
 """
 from __future__ import annotations
 
@@ -74,7 +75,7 @@ def _random_token(r) -> str:
     if roll < 0.5:
         return r.choice(["", ".", "..", "...", "a.b.c", "a.b", "a.b.c.d", "=.=.=",
                          "." * 10_000, "A" * 100_000 + ".e30.x"])
-    # ASCII garbage with dots (the non-ASCII class is pinned below)
+    # ASCII garbage with dots (the non-ASCII class has its own tests below)
     return ".".join("".join(chr(r.randint(0x20, 0x7E)) for _ in range(r.randint(0, 30)))
                     for _ in range(r.randint(1, 4)))
 
@@ -130,18 +131,10 @@ def test_fuzz_expiry_is_enforced_for_every_exp_shape():
 
 
 @pytest.mark.parametrize("exp", ["Infinity", "NaN", "inf", "nan", "1e999"])
-@pytest.mark.xfail(strict=True, reason=(
-    "PRODUCT BUG (low: needs the signing secret): a non-finite exp - the strings "
-    "'Infinity'/'NaN'/'1e999' pass float() - makes a signed token never expire; "
-    "verify_hs256 should refuse a non-finite exp."))
 def test_a_non_finite_exp_is_refused(exp):
     assert verify_hs256(_mint({"sub": "a", "exp": exp}), KEY) is None
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "PRODUCT BUG: a bearer token with a non-ASCII character in its payload segment "
-    "raises UnicodeEncodeError out of verify_hs256 (the signing input is encoded "
-    "'ascii' outside the try), so the request is a 500, not a 401."))
 def test_a_non_ascii_bearer_is_a_401_not_a_500():
     s = Settings(jwt_secret=KEY)
     c = TestClient(create_app(s), raise_server_exceptions=False)
@@ -184,9 +177,6 @@ def test_fuzz_totp_verifies_only_the_window_codes():
 
 
 @pytest.mark.parametrize("code", ["١٢٣٤٥٦", "²" * 6, "１２３４５６"])
-@pytest.mark.xfail(strict=True, reason=(
-    "PRODUCT BUG: totp_verify lets non-ASCII digits through isdigit() and "
-    "hmac.compare_digest raises TypeError on non-ASCII str (500 at the door)."))
 def test_totp_verify_returns_false_for_non_ascii_digits(code):
     assert twofa.totp_verify(twofa.random_secret(), code) is False
 
@@ -205,9 +195,6 @@ def test_fuzz_recovery_hash_is_format_insensitive_and_distinct():
         assert seen.setdefault(h, raw) == raw, t
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "PRODUCT BUG: hash_recovery_code encodes 'ascii', so a non-ASCII recovery "
-    "code raises UnicodeEncodeError instead of simply not matching."))
 def test_recovery_hash_of_non_ascii_does_not_raise():
     assert len(twofa.hash_recovery_code("ÄBCDE-FGHJK")) == 64
 

@@ -192,10 +192,8 @@ def test_fuzz_create_role_admits_exactly_the_policy(env):  # noqa: F811
         resp = _send(c, "POST", "/v1/admin/roles", {"name": name})
         t = _fuzz.tag(s, i, name) + f" -> {resp.status_code} {resp.text[:120]}"
         if _has_surrogate(name):
-            # Known bug, pinned strictly below: the 422 echoes the input and the
-            # response encoder raises, so this is a 500. What must still hold is
-            # that nothing was written.
-            assert resp.status_code != 201, t
+            # Was a 500 (the 422 echoed the input); now a clean refusal, nothing written.
+            assert resp.status_code in (400, 422), t
             svc.ldap.create_role.assert_not_called()
             assert svc.audit.events == [], t
         elif _creatable(name):
@@ -233,11 +231,6 @@ def test_fuzz_member_routes_refuse_every_reserved_spelling(env):  # noqa: F811
         assert svc.audit.events == [], t
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "PRODUCT BUG: a JSON body carrying a lone surrogate (\\ud800) that fails "
-    "validation is answered 500, not 422 - FastAPI echoes the input in the 422 "
-    "body and the response encoder cannot encode it (same for a NaN/Infinity "
-    "literal). Affects every JSON route."))
 def test_a_lone_surrogate_in_a_json_body_is_a_clean_422(env):  # noqa: F811
     c, svc = env
     c = TestClient(c.app, raise_server_exceptions=False)
@@ -246,7 +239,6 @@ def test_a_lone_surrogate_in_a_json_body_is_a_clean_422(env):  # noqa: F811
     assert resp.status_code in (400, 422), resp.status_code
 
 
-@pytest.mark.xfail(strict=True, reason="PRODUCT BUG: same 422-echo 500 for a NaN literal")
 def test_a_nan_literal_in_a_json_body_is_a_clean_422(env):  # noqa: F811
     c, svc = env
     c = TestClient(c.app, raise_server_exceptions=False)

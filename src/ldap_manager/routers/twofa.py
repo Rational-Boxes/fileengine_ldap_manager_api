@@ -188,13 +188,22 @@ def internal_required(body: UserTenantIn, svc: Services = Depends(services),
             "methods": _effective_methods(svc, body.tenant)}
 
 
+def _uid_bucket(uid: str) -> str:
+    """The per-uid 2FA rate bucket. Normalised (strip + lower-case) so `Ann@x` and
+    ` ann@x` share one bucket: the directory matches uid/mail case-insensitively,
+    so separate buckets would multiply the attempts against one account. Lone
+    surrogates are backslash-escaped so the key always encodes for Redis."""
+    norm = (uid or "").strip().lower()
+    return "2fa:uid:" + norm.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
 @router.post("/internal/2fa/verify")
 def internal_verify(body: VerifyIn, request: Request, svc: Services = Depends(services),
                     _: None = Depends(require_internal)) -> dict:
     ip = client_ip(request)
     s = svc.settings
     if not (svc.tokens.rate_ok(f"2fa:ip:{ip}", s.mfa_rate_per_ip, s.mfa_rate_window_s)
-            and svc.tokens.rate_ok(f"2fa:uid:{body.uid}", s.mfa_rate_per_ip, s.mfa_rate_window_s)):
+            and svc.tokens.rate_ok(_uid_bucket(body.uid), s.mfa_rate_per_ip, s.mfa_rate_window_s)):
         raise HTTPException(status_code=429, detail="too many attempts")
     method = body.method.lower()
     if method not in _effective_methods(svc, body.tenant) and method != "recovery":
@@ -272,7 +281,7 @@ def internal_enroll_complete(body: EnrollCompleteIn, request: Request,
     ip = client_ip(request)
     s = svc.settings
     if not (svc.tokens.rate_ok(f"2fa:ip:{ip}", s.mfa_rate_per_ip, s.mfa_rate_window_s)
-            and svc.tokens.rate_ok(f"2fa:uid:{body.uid}", s.mfa_rate_per_ip, s.mfa_rate_window_s)):
+            and svc.tokens.rate_ok(_uid_bucket(body.uid), s.mfa_rate_per_ip, s.mfa_rate_window_s)):
         raise HTTPException(status_code=429, detail="too many attempts")
     secret = svc.twofa.get_secret(body.uid)
     if not secret:

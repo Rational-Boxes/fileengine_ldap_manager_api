@@ -410,13 +410,31 @@ class LdapClient:
 
 # ---- DN utilities ----
 def _escape_dn(v: str) -> str:
+    """RFC 4514 §2.4 value escaping: the special characters anywhere, plus a
+    leading space or '#' and a trailing space. Unescaped, `uid=bob ` is normalised
+    by the directory to `uid=bob` — another user's entry."""
+    v = v or ""
     out = []
-    for ch in v or "":
-        if ch in ',+"\\<>;=' or ch == "\x00":
+    last = len(v) - 1
+    for i, ch in enumerate(v):
+        if (ch in ',+"\\<>;=' or ch == "\x00"
+                or (i == 0 and ch in " #") or (i == last and ch == " ")):
             out.append("\\" + ch)
         else:
             out.append(ch)
     return "".join(out)
+
+
+def _strip_rdn(p: str) -> str:
+    """Strip insignificant whitespace around an RDN, keeping an ESCAPED trailing
+    space (`uid=bob\\ `) — a plain strip() turned it into a dangling backslash."""
+    p = p.lstrip()
+    s = p.rstrip()
+    if len(s) < len(p):
+        bs = len(s) - len(s.rstrip("\\"))
+        if bs % 2:
+            s += " "
+    return s
 
 
 def _split_dn(dn: str) -> list[str]:
@@ -437,7 +455,7 @@ def _split_dn(dn: str) -> list[str]:
         else:
             cur.append(ch)
     parts.append("".join(cur))
-    return [p.strip() for p in parts if p.strip()]
+    return [q for q in (_strip_rdn(p) for p in parts) if q]
 
 
 def _unescape_dn(v: str) -> str:
@@ -471,7 +489,7 @@ def _tenant_from_role_dn(dn: str) -> str:
     for rdn in _split_dn(dn)[1:]:
         key, _, value = rdn.partition("=")
         if key.strip().lower() == "ou":
-            return _unescape_dn(value.strip())
+            return _unescape_dn(_strip_rdn(value))
     return ""
 
 

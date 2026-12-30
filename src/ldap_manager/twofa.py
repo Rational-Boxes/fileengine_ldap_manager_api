@@ -75,7 +75,9 @@ def totp_verify(secret_b32: str, code: str, *, for_time: Optional[float] = None,
                 window: int = 1, period: int = TOTP_PERIOD, digits: int = TOTP_DIGITS) -> bool:
     """Constant-time verify, tolerating ±``window`` time-steps of clock skew."""
     code = (code or "").strip()
-    if not code.isdigit():
+    # ASCII digits only. str.isdigit() also accepts Arabic-Indic, fullwidth and
+    # superscript digits, which then made hmac.compare_digest raise TypeError (a 500).
+    if not (code.isascii() and code.isdigit()):
         return False
     now = time.time() if for_time is None else for_time
     counter = int(now // period)
@@ -113,6 +115,11 @@ def generate_recovery_codes(n: int = 10) -> list[str]:
 
 def hash_recovery_code(code: str) -> str:
     """Case/format-insensitive hash of a recovery code (stored, never the plaintext)."""
+    if not code.isascii():
+        # Never a match: issued codes are ASCII (_RECOVERY_ALPHABET), and stored
+        # hashes are of NUL-free ASCII, so this NUL-prefixed digest cannot equal one.
+        # Checked BEFORE upper(): 'ß'.upper() is 'SS'. Encoding 'ascii' here was a 500.
+        return hashlib.sha256(b"\x00" + code.encode("utf-8", "surrogatepass")).hexdigest()
     normalized = code.replace("-", "").replace(" ", "").upper()
     return hashlib.sha256(normalized.encode("ascii")).hexdigest()
 

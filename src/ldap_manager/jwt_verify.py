@@ -29,6 +29,7 @@ import base64
 import hashlib
 import hmac
 import json
+import math
 import time
 from typing import Optional
 
@@ -44,6 +45,10 @@ def verify_hs256(token: str, secret: str, leeway: int = 0) -> Optional[dict]:
     """Return the decoded claims if the token is a valid, unexpired HS256 JWT
     signed with ``secret``; otherwise None."""
     if not token or not secret:
+        return None
+    # A JWT is base64url and dots. A non-ASCII character made the signing input's
+    # .encode("ascii") below raise out of this function (a 500, not a 401).
+    if not token.isascii():
         return None
     parts = token.split(".")
     if len(parts) != 3:
@@ -74,7 +79,10 @@ def verify_hs256(token: str, secret: str, leeway: int = 0) -> Optional[dict]:
     exp = claims.get("exp")
     if exp is not None:
         try:
-            if time.time() > float(exp) + leeway:
+            exp_f = float(exp)
+            # "Infinity"/"NaN"/"1e999" pass float(); NaN compares False with
+            # everything, so either would make a signed token never expire.
+            if not math.isfinite(exp_f) or time.time() > exp_f + leeway:
                 return None
         except (TypeError, ValueError):
             return None
