@@ -21,7 +21,8 @@ method-availability policy.
 """
 from types import SimpleNamespace
 
-from cryptography.fernet import Fernet
+import pytest
+from cryptography.fernet import Fernet, InvalidToken
 
 from ldap_manager import twofa
 
@@ -93,11 +94,10 @@ def test_secret_encryption_round_trip():
     assert twofa.decrypt_secret(key, blob) == RFC_SECRET_B32
     # wrong key cannot decrypt
     other = Fernet.generate_key().decode()
-    try:
+    # pytest.raises, not try/assert False/except Exception: the AssertionError
+    # raised by `assert False` IS an Exception, so the old form could never fail.
+    with pytest.raises(InvalidToken):
         twofa.decrypt_secret(other, blob)
-        assert False, "decrypt with wrong key must fail"
-    except Exception:
-        pass
 
 
 def test_method_policy_intersection():

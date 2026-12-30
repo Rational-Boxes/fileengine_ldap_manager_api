@@ -107,3 +107,21 @@ def test_require_identity_answers_401(epochs):
     assert e.value.status_code == 401
     assert require_identity(svc=svc, authorization="Bearer " + session(NOW - 1),
                             x_tenant="acme").user == "Alice"
+
+
+def test_a_signed_out_jti_is_refused_by_the_verifier(monkeypatch):
+    """The wiring, not just the checker: ``test_token_revocation`` proves the
+    checker answers "revoked", but nothing proved the VERIFIER asks it - a
+    dropped call survived the suite (mutation M22)."""
+    checker = tr.RevocationChecker(cache_ttl=0, lookup=lambda jti: jti == "j-revoked",
+                                   epoch_lookup=lambda key: tr.NO_EPOCH)
+    monkeypatch.setattr(tr, "_default", checker)
+    try:
+        live = mint({"sub": "alice", "exp": NOW + 600, "iat": NOW, "jti": "j-live",
+                     "roles": {"acme": ["users"]}})
+        revoked = mint({"sub": "alice", "exp": NOW + 600, "iat": NOW, "jti": "j-revoked",
+                        "roles": {"acme": ["users"]}})
+        assert verifier().verify(live, "acme") is not None
+        assert verifier().verify(revoked, "acme") is None
+    finally:
+        tr.reset_default()
