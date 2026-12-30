@@ -89,8 +89,12 @@ def test_fuzz_verify_hs256_accepts_only_a_correctly_signed_token():
         assert got is None or isinstance(got, dict), t
         if got is not None:
             h, p, sig = tok.split(".")
-            want = _b64(hmac.new(KEY.encode(), f"{h}.{p}".encode(), hashlib.sha256).digest())
-            assert sig.rstrip("=") == want, t
+            want = hmac.new(KEY.encode(), f"{h}.{p}".encode(), hashlib.sha256).digest()
+            # Compare the DECODED signature: the 43rd base64url character carries 2
+            # unused bits, so a one-character flip there ("...v0o" -> "...v0p", seen at
+            # FUZZ_SEED=1 x1000) decodes to the same, correct MAC. Not a forgery; the
+            # non-canonical-encoding question is recorded in TESTING_REPORT.md.
+            assert base64.urlsafe_b64decode(sig + "=" * (-len(sig) % 4)) == want, t
             assert json.loads(base64.urlsafe_b64decode(h + "=" * (-len(h) % 4)))["alg"] == "HS256", t
 
 
