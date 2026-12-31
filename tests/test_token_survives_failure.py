@@ -27,6 +27,7 @@ from fastapi.testclient import TestClient
 from ldap_manager.deps import services
 from ldap_manager.routers import public_auth
 from ldap_manager import tokens as tok
+from fake_trusted_devices import FakeTrustedDevices
 
 GOOD = "Str0ng-Passw0rd!9x"
 
@@ -93,6 +94,7 @@ def svc():
         "tokens": FakeTokens(), "policy": FakePolicy(), "ldap": FakeLdap(),
         "audit": FakeAudit(), "settings": type("Cfg", (), {})(),
         "mailer": type("M", (), {"enabled": False})(),
+        "trusted_devices": FakeTrustedDevices(),
     })()
 
 
@@ -158,3 +160,29 @@ def test_a_rejected_password_leaves_the_reset_link_usable(svc, client):
 def test_a_successful_reset_still_burns_the_token(svc, client):
     assert _confirm(client).status_code == 200
     assert _confirm(client).status_code == 400
+
+
+# ------------------------------------------------------- remembered devices
+# A new password forgets every browser remembered for 2FA (SPEC_remember_device
+# D8), and does so BEFORE the password changes.
+
+def _remembered(svc, uid="ada@x.com", tenant="acme"):
+    return svc.trusted_devices.remember(uid, tenant, "totp", "Firefox/1 Linux", 14).token
+
+
+def test_a_set_password_forgets_every_remembered_device(svc, client):
+    tok = _remembered(svc)
+    _remembered(svc, tenant="globex")
+    assert _accept(client).status_code == 200
+    assert svc.trusted_devices.rows == {}
+    assert svc.trusted_devices.check("ada@x.com", "acme", [tok], 14) == (None, "unknown")
+    assert any(e.get("action") == "2fa_device_revoke" for e in svc.audit.events)
+
+
+def test_a_password_is_not_set_when_devices_cannot_be_forgotten(svc, client):
+    _remembered(svc)
+    svc.trusted_devices.fail = RuntimeError("db down")
+    assert _accept(client).status_code == 503
+    assert "ada@x.com" not in svc.ldap.passwords
+    svc.trusted_devices.fail = None
+    assert _accept(client).status_code == 200          # the link survived the failure

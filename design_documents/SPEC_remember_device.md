@@ -161,7 +161,7 @@ A device counts as **trusted** for (uid, tenant) only if all of these hold:
    - the challenge is issued exactly as today;
    - the challenge response gains `"remember": {"allowed": …, "days": …}` so the SPA knows whether to offer the checkbox;
    - if a cookie was presented but rejected, the bridge audits `mfa_device_rejected`, with the reason (unknown, expired, policy_off, revoked) and never the value;
-   - a cookie that is no longer valid is cleared with `Max-Age=0`.
+   - the cookie is **not** cleared: on a shared browser the same value may still be trusted for another account or tenant. The next remember replaces it (§7.2), and `Max-Age` expires it.
 6. If ldap_manager is unreachable, the bridge answers 503 and issues no session,
    as today. An unconfirmed device never skips the factor.
 7. A user who must enrol (`must_enroll`) gets the grace enrolment as today.
@@ -176,7 +176,7 @@ A device counts as **trusted** for (uid, tenant) only if all of these hold:
   trust.
 - **After a successful verify:**
   1. the bridge calls `POST /internal/2fa/device/remember` with `{uid, tenant, method, existing_token?, user_agent}`;
-  2. ldap_manager re-checks the policy, reuses the cookie value if one was presented, otherwise generates a new one, and inserts or refreshes the row;
+  2. ldap_manager re-checks the policy and always mints a **new** value. Rows the browser already had (other accounts, other tenants) move onto it, so a value planted in the browser can never become a trusted one;
   3. it returns `{token, device_id, expires_at}`;
   4. it writes `mfa_device_remembered`, and treats a failed audit write as no remember.
 - **Response:** the bridge sets the cookie and adds

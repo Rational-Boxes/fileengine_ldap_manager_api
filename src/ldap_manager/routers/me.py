@@ -24,6 +24,7 @@ from ..deps import Services, require_identity, services
 from ..identity import Identity
 from ..netutil import client_ip
 from ..schemas import PasswordChange, ProfileOut, ProfileUpdate
+from .twofa import forget_devices
 
 router = APIRouter(prefix="/v1/me")
 
@@ -82,6 +83,10 @@ def change_password(
     if not svc.audit.emit(action="password_change", outcome="ok", actor=ident.user,
                           tenant=ident.tenant, actor_roles=ident.roles, source_addr=ip):
         raise HTTPException(status_code=503, detail="audit log unavailable")
+    # A new password forgets every remembered device, this browser's too (D8).
+    # Before the change: a failure here leaves the old password and the devices.
+    forget_devices(svc, [ident.user], reason="password_changed", actor=ident.user,
+                   audit_tenant=ident.tenant)
     try:
         svc.ldap.set_password(ident.user, body.new_password)
     except Exception:
