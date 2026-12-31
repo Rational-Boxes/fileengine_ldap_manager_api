@@ -127,7 +127,7 @@ class Settings:
     auth_user_revocation_ttl_s: int = 2592000 # life of auth:revoked_user:* (30 days > any session/refresh)
 
     # --- two-factor auth (PROPOSAL §4) ---
-    mfa_enabled: bool = False
+    mfa_enabled: bool = True                  # on by default, as in http_bridge (read only for parity; the bridge holds the gate)
     totp_secret_key: str = ""                 # base64 urlsafe 32-byte Fernet key; encrypts TOTP secrets at rest
     mfa_allowed_methods: str = "totp,email"   # deployment-wide method cap (§4.8)
     totp_required_tenants: str = ""           # comma-separated tenants whose users must enroll
@@ -248,7 +248,7 @@ def load_settings() -> "Settings":
         broker_redis_db=_int("FILEENGINE_REDIS_DB", 0),
         suspend_internal_secret=_env("SUSPEND_INTERNAL_SECRET", ""),
         auth_user_revocation_ttl_s=_int("AUTH_USER_REVOCATION_TTL_SECONDS", 2592000),
-        mfa_enabled=_bool("MFA_ENABLED", False),
+        mfa_enabled=_bool("MFA_ENABLED", True),
         totp_secret_key=_env("TOTP_SECRET_KEY", ""),
         mfa_allowed_methods=_env("MFA_ALLOWED_METHODS", "totp,email"),
         totp_required_tenants=_env("TOTP_REQUIRED_TENANTS", ""),
