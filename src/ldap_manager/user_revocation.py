@@ -38,14 +38,10 @@ from __future__ import annotations
 import time
 from typing import Iterable, Optional
 
-try:
-    import redis  # type: ignore
-except Exception:  # pragma: no cover
-    redis = None  # type: ignore
+from .broker import broker_client
 
 KEY_PREFIX = "auth:revoked_user:"
 DEFAULT_TTL_SECONDS = 2592000
-SOCKET_TIMEOUT_S = 3
 
 # Written by http_bridge (session_store.h: ZADD webdav:session:{tenant}:{uid})
 # and webdav_bridge (webdav_hardening.cpp: SETEX webdav:roles:{tenant}:{uid}),
@@ -86,19 +82,7 @@ class UserRevocationStore:
 
     @classmethod
     def from_settings(cls, settings) -> "UserRevocationStore":
-        client = None
-        if redis is not None:
-            if settings.broker_redis_host:
-                client = redis.Redis(host=settings.broker_redis_host,
-                                     port=settings.broker_redis_port,
-                                     password=settings.broker_redis_password or None,
-                                     db=settings.broker_redis_db,
-                                     socket_timeout=SOCKET_TIMEOUT_S,
-                                     socket_connect_timeout=SOCKET_TIMEOUT_S)
-            elif settings.redis_url:
-                client = redis.from_url(settings.redis_url,
-                                        socket_timeout=SOCKET_TIMEOUT_S,
-                                        socket_connect_timeout=SOCKET_TIMEOUT_S)
+        client = broker_client(settings)
         return cls(client, settings.auth_user_revocation_ttl_s)
 
     @property

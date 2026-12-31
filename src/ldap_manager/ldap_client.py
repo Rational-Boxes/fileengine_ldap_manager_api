@@ -34,6 +34,7 @@ from typing import Iterator, Optional
 
 from .config import Settings
 from .failover import CircuitBreaker, MasterUnavailable
+from . import role_events
 from .identity import clean_uid
 
 try:
@@ -75,9 +76,17 @@ class LdapRole(dict):
 
 
 class LdapClient:
-    def __init__(self, settings: Settings):
+    def __init__(self, settings: Settings, events=None):
         self.s = settings
         self._breaker = CircuitBreaker(settings.failover_cooldown_s)
+        # role_events.RoleEvents (or None). The three membership writes below
+        # publish through it after they succeed: every route that changes a
+        # role's members goes through them, so the event cannot be forgotten.
+        self._events = events
+
+    def _role_event(self, etype: str, tenant: str, role: str, member: str = "") -> None:
+        if self._events is not None:
+            self._events.publish(etype, tenant, role, member)
 
     # ---- DN helpers (derived from the shared base-DN overrides) ----
     # Every uid is clean_uid()'d before it is used (decision 2): the directory
@@ -331,6 +340,7 @@ class LdapClient:
     def delete_role(self, tenant: str, name: str) -> None:
         with self._session(True) as c:
             self._ok(c, c.delete(self.role_dn(tenant, name)))
+        self._role_event(role_events.DELETED, tenant, name)
 
     def list_members(self, tenant: str, role: str) -> list[str]:
         with self._session(False) as c:
@@ -345,11 +355,13 @@ class LdapClient:
         with self._session(True) as c:
             self._ok(c, c.modify(self.role_dn(tenant, role),
                                  {"member": [(MODIFY_ADD, [self.user_dn(uid)])]}))
+        self._role_event(role_events.ASSIGNED, tenant, role, clean_uid(uid))
 
     def remove_member(self, tenant: str, role: str, uid: str) -> None:
         with self._session(True) as c:
             self._ok(c, c.modify(self.role_dn(tenant, role),
                                  {"member": [(MODIFY_DELETE, [self.user_dn(uid)])]}))
+        self._role_event(role_events.MEMBER_REMOVED, tenant, role, clean_uid(uid))
 
     def list_tenant_users(self, tenant: str) -> list[LdapUser]:
         """Every user holding at least one role in this tenant, each carrying the

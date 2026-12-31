@@ -121,6 +121,9 @@ class Settings:
     broker_redis_port: int = 6379
     broker_redis_password: str = ""
     broker_redis_db: int = 0
+    #: The platform event stream (the core's FILEENGINE_EVENTS_STREAM), where
+    #: this service publishes role-membership events (role_events.py).
+    events_stream: str = "fileengine:events"
 
     # --- auto_disable suspension (PLAN_security_and_function_gaps.md Phase 2) ---
     suspend_internal_secret: str = ""         # guards /internal/users/suspend (falls back to mfa_internal_secret)
@@ -244,6 +247,7 @@ def load_settings() -> "Settings":
         audit_enabled=_env("FILEENGINE_AUDIT_ENABLED", "").strip().lower() in ("1", "true", "yes", "on"),
         broker_redis_host=_env("FILEENGINE_REDIS_HOST", ""),
         broker_redis_port=_int("FILEENGINE_REDIS_PORT", 6379),
+        events_stream=_env("FILEENGINE_EVENTS_STREAM", "fileengine:events") or "fileengine:events",
         broker_redis_password=_env("FILEENGINE_REDIS_PASSWORD", ""),
         broker_redis_db=_int("FILEENGINE_REDIS_DB", 0),
         suspend_internal_secret=_env("SUSPEND_INTERNAL_SECRET", ""),

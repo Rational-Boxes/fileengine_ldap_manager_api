@@ -32,6 +32,7 @@ from .deps import Services
 from .email import Mailer
 from .homedir import HomeProvisioner
 from .ldap_client import LdapClient, LdapError, MasterUnavailable
+from .role_events import RoleEvents
 from .password_policy import PasswordPolicy
 from .templates import TemplateStore, check_stored_templates
 from .tokens import TokenStore
@@ -53,7 +54,7 @@ def build_services(settings: Settings) -> Services:
         settings=settings,
         verifier=BridgeTokenVerifier(settings.bridge_url, settings.bridge_introspect_ttl,
                                      jwt_secret=settings.jwt_secret),
-        ldap=LdapClient(settings),
+        ldap=LdapClient(settings, events=RoleEvents.from_settings(settings)),
         tokens=TokenStore(settings.redis_url),
         mailer=Mailer(settings),
         templates=TemplateStore(settings),

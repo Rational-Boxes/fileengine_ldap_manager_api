@@ -25,6 +25,7 @@ from __future__ import annotations
 import pytest
 
 from fake_redis import FakeRedis
+from ldap_manager import broker
 from ldap_manager import user_revocation as ur
 from ldap_manager.config import Settings
 
@@ -114,14 +115,14 @@ def test_settings_build_the_shared_broker_client(monkeypatch):
         def __init__(self, **kw):
             made.update(kw)
 
-    monkeypatch.setattr(ur, "redis", type("M", (), {"Redis": _R, "from_url": None}))
+    monkeypatch.setattr(broker, "redis", type("M", (), {"Redis": _R, "from_url": None}))
     s = Settings(broker_redis_host="redis", broker_redis_port=6380,
                  broker_redis_password="pw", broker_redis_db=2,
                  redis_url="redis://other:6379/3", auth_user_revocation_ttl_s=99)
     store = ur.UserRevocationStore.from_settings(s)
     assert made == {"host": "redis", "port": 6380, "password": "pw", "db": 2,
-                    "socket_timeout": ur.SOCKET_TIMEOUT_S,
-                    "socket_connect_timeout": ur.SOCKET_TIMEOUT_S}
+                    "socket_timeout": broker.SOCKET_TIMEOUT_S,
+                    "socket_connect_timeout": broker.SOCKET_TIMEOUT_S}
     assert store.ttl_seconds == 99
 
 
@@ -132,7 +133,7 @@ def test_settings_fall_back_to_redis_url_without_a_broker_host(monkeypatch):
         seen["url"] = url
         return object()
 
-    monkeypatch.setattr(ur, "redis", type("M", (), {"Redis": None, "from_url": staticmethod(from_url)}))
+    monkeypatch.setattr(broker, "redis", type("M", (), {"Redis": None, "from_url": staticmethod(from_url)}))
     store = ur.UserRevocationStore.from_settings(Settings(redis_url="redis://r:6379/0"))
     assert seen["url"] == "redis://r:6379/0" and store.enabled
 
