@@ -138,6 +138,11 @@ class Settings:
     mfa_rate_per_ip: int = 5                  # 2FA attempts per window per source IP
     mfa_rate_window_s: int = 300
     mfa_internal_secret: str = ""             # shared secret for http_bridge -> /internal/2fa/*
+    # Remember this device (SPEC_remember_device.md §5). Each tenant admin turns it
+    # on and picks the period; these are the deployment's bounds on that choice.
+    mfa_remember_max_days: int = 30           # ceiling for a tenant's period
+    mfa_remember_default_days: int = 14       # used when a tenant enables it without a period
+    mfa_remember_max_devices: int = 10        # per user and tenant; the oldest is evicted
 
     # --- outside share-link recipient OTP (share_service spec §6.9) ---
     # A separate knob set from the 2FA one above, deliberately: the 2FA policy
@@ -260,6 +265,9 @@ def load_settings() -> "Settings":
         mfa_rate_per_ip=_int("MFA_RATE_PER_IP", 5),
         mfa_rate_window_s=_int("MFA_RATE_WINDOW_S", 300),
         mfa_internal_secret=_env("MFA_INTERNAL_SECRET", ""),
+        mfa_remember_max_days=_int("MFA_REMEMBER_MAX_DAYS", 30),
+        mfa_remember_default_days=_int("MFA_REMEMBER_DEFAULT_DAYS", 14),
+        mfa_remember_max_devices=_int("MFA_REMEMBER_MAX_DEVICES", 10),
         share_otp_ttl_s=_int("SHARE_OTP_TTL_S", 600),
         share_otp_max_attempts=_int("SHARE_OTP_MAX_ATTEMPTS", 5),
         share_otp_attempt_window_s=_int("SHARE_OTP_ATTEMPT_WINDOW_S", 900),

@@ -31,6 +31,7 @@ from ..schemas import InviteAccept, ResetConfirm, ResetRequest
 from ..templates import DEFAULTS, PASSWORD_RESET
 from .. import email as email_mod
 from .. import tokens as tok
+from .twofa import forget_devices
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/v1")
@@ -47,6 +48,8 @@ def _set_password_or_422(svc: Services, uid: str, password: str) -> None:
     res = svc.policy.validate(password, uid=uid)
     if not res.ok:
         raise HTTPException(status_code=422, detail={"error": "password_policy", "unmet": res.unmet})
+    # A new password forgets every remembered device (D8), before the change.
+    forget_devices(svc, [uid], reason="password_set", actor=uid)
     svc.ldap.set_password(uid, password)
     svc.tokens.revoke_all_for(uid)
 

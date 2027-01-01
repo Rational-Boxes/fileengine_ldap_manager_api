@@ -41,6 +41,7 @@ from .oauth_store import OAuthClientStore
 from .oauth_codes import OAuthCodeStore
 from .oauth_keys import OAuthKeys
 from .oauth_consent import OAuthConsentStore
+from .trusted_devices import TrustedDeviceStore
 from .user_revocation import UserRevocationStore
 
 
@@ -57,6 +58,7 @@ class Services:
     audit: AuditEmitter
     twofa: TwoFactorStore
     twofa_policy: TwoFactorPolicyStore
+    trusted_devices: TrustedDeviceStore       # remembered browsers for 2FA
     service_cred: ServiceCredentialStore
     webdav_policy: WebDavSessionPolicyStore
     # OAuth 2.0 / OIDC authority (Phase 1.7)

@@ -26,6 +26,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from fake_redis import FakeRedis, FakeRedisError
+from fake_trusted_devices import FakeTrustedDevices
 from ldap_manager.app import create_app
 from ldap_manager.config import Settings, load_settings
 from ldap_manager.oauth_codes import OAuthCodeStore
@@ -136,6 +137,7 @@ def env():
     svc.oauth_codes = oauth
     broker = FakeRedis(log)
     svc.revocation = UserRevocationStore(client=broker, ttl_seconds=777)
+    svc.trusted_devices = FakeTrustedDevices()
     yield TestClient(app), svc, broker, log
 
 
@@ -465,3 +467,26 @@ def test_settings_read_the_contract_env_vars(monkeypatch):
 def test_the_service_base_defaults_under_the_domain():
     s = Settings(ldap_domain="dc=example,dc=com")
     assert s.service_base == "ou=services,dc=example,dc=com"
+
+
+# ------------------------------- remembered devices --------------------------
+# SPEC_remember_device §8: a suspension forgets the browsers remembered for 2FA
+# in EVERY tenant, under both spellings, and reports it if it could not.
+
+def test_success_forgets_remembered_devices_in_every_tenant(env):
+    c, svc, _, _ = env
+    for tenant in (TENANT, "globex"):
+        svc.trusted_devices.remember("ann", tenant, "totp", "", 14)
+    svc.trusted_devices.remember("ann@acme.test", "globex", "email", "", 14)
+    assert _suspend(c).status_code == 200
+    assert svc.trusted_devices.rows == {}
+    assert ("user", ("ann", "ann@acme.test"), None) in svc.trusted_devices.forgets
+
+
+def test_a_device_store_failure_is_reported_and_the_epoch_still_written(env):
+    c, svc, broker, _ = env
+    svc.trusted_devices.fail = RuntimeError("db down")
+    r = _suspend(c)
+    assert r.status_code == 503
+    assert "remembered_devices" in r.json()["detail"]["failed"]
+    assert "revocation_epoch" not in r.json()["detail"]["failed"]

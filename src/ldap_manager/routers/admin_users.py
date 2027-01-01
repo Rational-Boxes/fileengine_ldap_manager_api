@@ -34,6 +34,7 @@ from ..templates import NEW_USER
 from .. import email as email_mod
 from .. import tokens as tok
 from .admin_roles import ADMINS, _notify_access_granted, reject_system_roles
+from .twofa import forget_devices
 
 router = APIRouter(prefix="/v1/admin/users")
 
@@ -379,7 +380,7 @@ def remove_user(uid: Uid, svc: Services = Depends(services),
 
 def remove_from_tenant(svc: Services, *, tenant: str, target: str, roles: list[str],
                        actor: str, action: str, detail: dict, mail: str = "",
-                       revoke_oauth: bool = True,
+                       revoke_oauth: bool = True, forget_tenant_devices: bool = True,
                        audit_failure_detail="audit log unavailable") -> int:
     """The removal core shared by ``remove_user`` and the auto_disable suspension
     (routers/user_suspend.py): a fail-closed audit write-ahead, then drop every
@@ -393,6 +394,10 @@ def remove_from_tenant(svc: Services, *, tenant: str, target: str, roles: list[s
     anyway. The suspension passes ``revoke_oauth=False`` and runs
     :func:`revoke_tenant_oauth` itself, because it must report that step.
 
+    ``forget_tenant_devices`` forgets the browsers the user had remembered for 2FA
+    in ``tenant`` (spec §8), before any role is dropped; the suspension passes
+    False because it forgets them in EVERY tenant and reports that step.
+
     Callers apply their own guards (self-removal, last administrator) first.
     Raises 503 with ``audit_failure_detail`` — before anything changes — when the
     audit entry cannot be captured. Returns how many credentials were purged."""
@@ -400,6 +405,9 @@ def remove_from_tenant(svc: Services, *, tenant: str, target: str, roles: list[s
                           actor=actor, tenant=tenant, target_uid=target,
                           target_type="principal", detail=detail):
         raise HTTPException(status_code=503, detail=audit_failure_detail)
+    if forget_tenant_devices:
+        forget_devices(svc, [target, mail], reason="removed_from_tenant", actor=actor,
+                       tenant=tenant)
     for role in roles:
         svc.ldap.remove_member(tenant, role, target)
     purged = _purge_tenant_credentials(svc, tenant, target)

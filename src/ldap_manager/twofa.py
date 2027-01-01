@@ -308,6 +308,10 @@ CREATE TABLE IF NOT EXISTS tenant_2fa_policy (
     require_2fa     BOOLEAN NOT NULL DEFAULT false,
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+-- Remember this device (SPEC_remember_device.md §5): off until the tenant admin
+-- turns it on; NULL days = the deployment default.
+ALTER TABLE tenant_2fa_policy ADD COLUMN IF NOT EXISTS remember_device BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE tenant_2fa_policy ADD COLUMN IF NOT EXISTS remember_days INTEGER;
 """
 
 
@@ -316,6 +320,8 @@ class TenantPolicy:
     # None => the tenant inherits the deployment cap (no extra restriction).
     allowed_methods: Optional[list[str]]
     require: bool
+    remember_device: bool = False
+    remember_days: Optional[int] = None
 
 
 class TwoFactorPolicyStore:
@@ -352,25 +358,30 @@ class TwoFactorPolicyStore:
         if not self.enabled():
             return TenantPolicy(allowed_methods=None, require=False)
         with self._connect() as conn, conn.cursor() as cur:
-            cur.execute("SELECT allowed_methods, require_2fa FROM tenant_2fa_policy "
-                        "WHERE tenant=%s", (tenant,))
+            cur.execute("SELECT allowed_methods, require_2fa, remember_device, remember_days "
+                        "FROM tenant_2fa_policy WHERE tenant=%s", (tenant,))
             row = cur.fetchone()
         if not row:
             return TenantPolicy(allowed_methods=None, require=False)
-        allowed, require = row
-        return TenantPolicy(allowed_methods=allowed, require=bool(require))
+        allowed, require, remember, days = row
+        return TenantPolicy(allowed_methods=allowed, require=bool(require),
+                            remember_device=bool(remember), remember_days=days)
 
-    def set(self, tenant: str, allowed_methods: Optional[list[str]], require: bool) -> None:
-        """Upsert the policy. ``allowed_methods=None`` clears the restriction
+    def set(self, tenant: str, allowed_methods: Optional[list[str]], require: bool,
+            remember_device: bool = False, remember_days: Optional[int] = None) -> None:
+        """Upsert the whole policy. ``allowed_methods=None`` clears the restriction
         (inherit the cap); a list restricts to those methods (validated by the
-        caller against the deployment cap)."""
+        caller against the deployment cap). ``remember_days=None`` = the
+        deployment default."""
         payload = None if allowed_methods is None else json.dumps(allowed_methods)
         with self._connect() as conn, conn.cursor() as cur:
             cur.execute(
-                "INSERT INTO tenant_2fa_policy (tenant, allowed_methods, require_2fa, updated_at) "
-                "VALUES (%s, %s, %s, now()) "
+                "INSERT INTO tenant_2fa_policy (tenant, allowed_methods, require_2fa, "
+                "remember_device, remember_days, updated_at) "
+                "VALUES (%s, %s, %s, %s, %s, now()) "
                 "ON CONFLICT (tenant) DO UPDATE SET "
                 "allowed_methods=EXCLUDED.allowed_methods, require_2fa=EXCLUDED.require_2fa, "
-                "updated_at=now()",
-                (tenant, payload, require))
+                "remember_device=EXCLUDED.remember_device, "
+                "remember_days=EXCLUDED.remember_days, updated_at=now()",
+                (tenant, payload, require, remember_device, remember_days))
             conn.commit()

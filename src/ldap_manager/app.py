@@ -37,6 +37,7 @@ from .password_policy import PasswordPolicy
 from .templates import TemplateStore, check_stored_templates
 from .tokens import TokenStore
 from .twofa import TwoFactorStore, TwoFactorPolicyStore
+from .trusted_devices import TrustedDeviceStore
 from .service_cred import ServiceCredentialStore
 from .webdav_policy import WebDavSessionPolicyStore
 from .oauth_store import OAuthClientStore
@@ -63,6 +64,7 @@ def build_services(settings: Settings) -> Services:
         audit=AuditEmitter(settings.audit_enabled),
         twofa=TwoFactorStore(settings),
         twofa_policy=TwoFactorPolicyStore(settings),
+        trusted_devices=TrustedDeviceStore(settings),
         service_cred=ServiceCredentialStore(settings),
         webdav_policy=WebDavSessionPolicyStore(settings),
         oauth_clients=OAuthClientStore(settings),

@@ -153,6 +153,7 @@ def suspend(body: SuspendIn, svc: Services = Depends(services),
                        detail={"reason": body.reason, "incident_id": body.incident_id,
                                "roles": roles},
                        mail=mail, revoke_oauth=False,   # step 4 below, reported
+                       forget_tenant_devices=False,     # step 4b below, every tenant
                        audit_failure_detail={"code": "audit_unavailable"})
 
     subjects = [target, mail]
@@ -164,6 +165,18 @@ def suspend(body: SuspendIn, svc: Services = Depends(services),
     except Exception as e:  # noqa: BLE001
         log.error("suspend %s in %s: OAuth grant revocation failed: %s", target, tenant, e)
         failed.append("oauth_grants")
+
+    # 4b: browsers remembered for 2FA, in EVERY tenant: a suspension is incident
+    # response, so no remembered browser may skip the second factor anywhere.
+    try:
+        ids = svc.trusted_devices.forget_user(subjects)
+        if ids:
+            svc.audit.emit(action="2fa_device_revoke", outcome="ok", actor=ACTOR,
+                           tenant=tenant, target_uid=target, target_type="principal",
+                           detail={"device_ids": ids, "reason": "user_suspended"})
+    except Exception as e:  # noqa: BLE001
+        log.error("suspend %s in %s: remembered devices NOT forgotten: %s", target, tenant, e)
+        failed.append("remembered_devices")
 
     # 5: WebDAV session presence + role cache, every spelling.
     try:
